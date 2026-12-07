@@ -6,8 +6,8 @@ An execution can be performed on either the full graph or a subgraph.
 
 
 # cli
-<workfile> = graphml file
-<workspace> = file or workspace; if is file then load server first (workforce load); export WORKFORCE_WORKspace=<workfile> # Default url
+<workfile> = workforce file
+<workspace> = file or workspace; if is file then load server first (workforce load); export WORKFORCE_WORKSPACE=<workfile> # Default url
 <url> = export WORKFORCE_URL='127.0.0.1:5049' # Default url
 <cmd> = command as string
 
@@ -18,7 +18,9 @@ workforce server up --foreground # Attempts to start the server at <url>
 ---- requests ----
 workforce server down # Attempts to stops the server running at <url> env variable with shutdown request
 workforce server open <workfile> # loads a workfile into the server
-workforce # Launch webapp
+workforce server ps # list currently running nodes in queue (accepts workfile or not)
+workforce server top <workspace> -n 2 # Same as workforce ps but with watch
+workforce # Looks for WORKFORCE_WORKSPACE Launches webapp and loads that workspace. if not found, just launches server and opens index
 workforce status # Views workspace on server and URL
 workforce space run <workspace> # Runs the workspace. Uses load with autounload argument that will unload when finished/error?
 workforce <workspace> # Runs the workspace
@@ -30,13 +32,16 @@ workforce space run <workspace> --from node1 node2 # Runs the workspace node(s) 
 workforce space stop # Attempts to stop the current processes
 workforce space stop --node node1 node2 # Attempts to stop the current processes for those nodes
 workforce space stop --group group1 # Attempts to stop the current processes for those nodes in that group
-workforce wrapper ls <workspace> # Views nodes/edges of workspace with their IDs
-workforce wrapper edit <workspace> 'docker run image bash -c "{}"' # Changes space name
 workforce space load <workfile> # Adds workfile to server
 workforce space load -r <workfiles> # like pip install -r, recursively loads workfiles to server from list
 workforce space load <workfile> --autounload # Adds workfile to server and waits for unload signal (from runs) and unloads
 workforce space load <workfile> -name 'test_work' # Adds workfile to server then does a set name request to set name of workspace (if that name is available)
 workforce space unload <workspace> # Removes workfile from server
+workforce space new <workspace> # Creates a new space; if it's a path then create blank then load - alias as just workforce new
+workforce space save <workspace> <workfile> # Saves the space to a workfile and relinks space to that workfile - alisas as just workforce save
+workforce space ps # list currently running nodes in queue (accepts workfile or not)
+workforce wrapper cat <workspace> # Views wrapper of a given workspace
+workforce wrapper edit <workspace> 'docker run image bash -c "{}"' # Changes space name
 workforce node add <workspace> <cmd> -x 100 -y 200 # Adds node to workspace and prints the node ID
 workforce node add <workspace> <cmd> --id 'filtering_of_data' -x 100 -y 200 # Adds node to workspace and prints the node ID. If the ID is given the has to be unique (check)
 workforce node add <workspace> <cmd> --id 'filtering_of_data' --after 'quality_check' -x +100 # Adds node then draws edge from another node (default is +100 in x)
@@ -48,14 +53,9 @@ workforce node status --id 'filtering_of_data' <workspace> # Views node/edge inf
 workforce edge add <workspace> <src> <tgt> --blocking # adds edge (blocking is default)
 workforce edge edit type <workspace> <id> --blocking/--nonblocking # Changes edge to blocking or non-blocking
 workforce edge ls <workspace> # Views edges of workspace with their IDs
-workforce group add <workspace> <nodeIDs> # adds nodes to group
+workforce group add <workspace> <nodeIDs> # adds nodes to group (all of their interconnected edges are also included)
 workforce group ls <workspace> # Views defined groups of nodes
 workforce group rm <workspace> <groupID> # Views defined groups of nodes
-workforce space new <workspace> # Creates a new space; if it's a path then create blank then load - alias as just workforce new
-workforce space save <workspace> <workfile> # Saves the space to a workfile and relinks space to that workfile - alisas as just workforce save
-workforce space ps # list currently running nodes in queue (accepts workfile or not)
-workforce server ps # list currently running nodes in queue (accepts workfile or not)
-workforce server top <workspace> -n 2 # Same as workforce ps but with watch
 
 workforce node open <workfile> --id 'filtering_of_data' # loads all instances of .wf in the nodes command into the server
 
