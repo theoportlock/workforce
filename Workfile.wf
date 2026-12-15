@@ -43,8 +43,8 @@ nodes:
   node-1797369171457-8hjj1:
     command: rm hello.txt example.txt world.txt
     pos:
-      x: 715.4133700669208
-      y: 169.10493480608204
+      x: 588.6441508852001
+      y: 242.68936662995443
     status: idle
     errcode: 0
     stdout: ''
