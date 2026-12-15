@@ -1,419 +1,335 @@
-Workforce – Software Architecture Specification
-Version 2.0 · Revised 10 December 2026
-System: Workforce Description: Executable-workfile workflow editor and execution engine for pipelines of connected shell commands. Architecture style: Machine-wide server, started on demand, hosting isolated workflow workspaces with server-side execution.
-1. System overview
-Workforce creates and runs shell commands in the order defined by a directed graph. It sits alongside Make, Snakemake, Nextflow, Galaxy workflows, QIIME 2 plugin workflows and AnADMA2, and differs from them in three ways: workflows are plain-text executable files, graphs may contain cycles, and a live server lets several clients edit and run workflows at the same time.
-A single machine-wide Workforce Server manages multiple workspaces. Each workspace is an independent workflow loaded from a YAML workfile (.wf). Its workspace ID is the resolved absolute path of the workfile (symlinks resolved), unless an explicit ID is assigned with --name.
-The system has three primary components:
-1.  Workforce Server: authoritative owner of workflow state, workspace management, mutation processing, scheduling and shell-command execution.
-2.  Web Editor: React-based interface for visualising, editing and monitoring workflows.
-3.  CLI: command-line interface to the same server. It starts the server when one is needed.
-Design principles
-• Server authority. Web and CLI clients never execute workflow commands or modify graph state themselves. They submit requests to the server.
-• Feature parity. Every operation available in the web editor must be possible from the CLI.
-• Executable workfiles. A workfile can be run directly (./workfile.wf) through a #!/usr/bin/env workforce shebang. A nested workflow is simply a workfile invocation inside another workfile’s node command.
-• Multiuser. Multiple clients and users may edit and run the same or different workspaces concurrently.
-• Full or subgraph runs. An execution covers the full graph or a subgraph.
-• Server on demand. A short-lived run does not need to leave a server behind. A running server stays up while other runs or editing sessions are active. A systemd service that keeps a persistent server available from boot (for example for devices on a tailscale network) is planned.
-Deployment and trust model
-Workforce must work for a single user on one machine, for several users on a shared login node (for example NeSI), and on networked hosts. Authentication is out of scope. The server binds to localhost by default and network access requires explicit opt-in. Any client that can reach the server can trigger any workspace.
-2. Architecture components
-2.1 Workforce Server
-Technology: Flask + Socket.IO Default address: 127.0.0.1:5049 (override with WORKFORCE_URL)
-Server lifecycle
-• Started explicitly with workforce server up (background) or workforce server up --foreground, or automatically by a run command when no server is reachable at the configured URL.
-• Stopped with workforce server down, which sends a shutdown request to the server at the configured URL.
-• Two servers cannot share a port. The intent is one active server per machine.
-• Planned: a systemd service that starts a persistent server at boot.
-Workspace Registry
-• Maps workspace IDs to ServerContext instances.
-• Registration is explicit (workforce space load, workforce space new) or implicit (running a workfile that is not yet loaded).
-• Registering an ID that is already in use is an error.
-• A workspace is removed only by an explicit unload (CLI or web index), by completion of an --autounload run, or by server shutdown. There is no idle eviction.
-ServerContext
-Each registered workspace has an isolated ServerContext that owns:
-• The graph state, held in memory.
-• A workspace-specific mutation queue and event bus.
-• Client subscriptions (client ID → subscribed node set).
-• A PID table for running subprocesses. PIDs live only in server memory and are never written to a workfile.
-• A serialized graph worker thread.
-• Execution and subprocess management for that workspace.
-• The linked workfile path, if any, and a link-health flag.
-Contexts must not share mutable graph state, mutation queues or subscription tables.
-Workfile link health
-If a linked workfile is moved or deleted, nothing happens until the next persist or change. The workspace is then flagged as having a broken link (a red indicator in the web editor and an error in workforce status). It remains in memory and fully usable. workforce space save <workspace> <workfile> relinks it.
-Workspace REST API
-Workspace-scoped operations for graph retrieval and editing, run requests, node and edge status updates, wrapper configuration, group management, output retrieval, process stop requests and workspace status. The API is described by a published OpenAPI specification. All graph mutations are routed through the relevant mutation queue.
-Socket.IO Event Layer
-• Clients join the room ws:<workspace_id>. Events are broadcast only to clients in the relevant workspace.
-• Status changes, stdout, stderr and error codes are delivered per client, filtered to the node set that client subscribed to. A CLI client that selected specific nodes is subscribed only to those nodes. With no selection it is subscribed to all nodes.
-• A dropped connection is simply a disconnect. There is no replay or resynchronisation protocol; a client reconnects and reloads state through REST.
-Serialized graph worker and execution engine
-The worker, one per ServerContext, processes graph mutations and coordinates execution:
-1.  Consume queued mutations sequentially.
-2.  Apply changes to the authoritative in-memory graph.
-3.  Persist changes (Section 3.6).
-4.  Emit domain events through the workspace event bus.
-5.  Evaluate scheduling after each relevant state change.
-6.  Launch shell commands as operating-system subprocesses.
-7.  Monitor subprocesses and capture PID, exit code, stdout and stderr.
-8.  Queue execution results as state changes processed by the same worker.
-9.  Propagate successful completion along outgoing edges.
-Subprocesses run independently of the worker and never block it. Subprocess completion returns as a queued mutation, so it cannot race with an edit or deletion of the same node.
-2.2 Web Editor
-Technology: React, TypeScript, React Flow, Vite.
-• Index page: load and unload workfiles as workspaces and open a workspace page.
-• Workspace page: a React Flow node and edge editor with live status, output and run controls (Section 10).
-• Communication: HTTP REST through a JSON web bridge that translates frontend actions into workspace-scoped requests, and Socket.IO for live updates.
-• Link indicator: a red indicator when a workspace’s workfile link is broken.
-2.3 CLI
-The CLI is a REST client of the server with full feature parity with the web editor. The command set is in Section 9.
-Variable
-Meaning
-WORKFORCE_URL
-Server address. Default 127.0.0.1:5049.
-WORKFORCE_WORKSPACE
-Default workspace (workfile path or workspace ID) when none is given.
-If <workspace> is a workfile path that is not yet loaded, the CLI loads it first. Run commands block: the CLI subscribes to the nodes it selected (all nodes if none), streams their output and returns when those nodes have finished.
-3. Workfile format and data model
-3.1 Workfile
-Workfiles are YAML with a .wf extension and may be executable through the shebang #!/usr/bin/env workforce. GraphML is no longer a supported format; a single conversion script migrates existing GraphML workfiles.
+# Workforce software architecture specification
+
+Version 2.1 · Revised 15 December 2026
+
+## 1. System overview
+
+Workforce edits and executes workflows defined as directed graphs of shell commands. Workflows are executable YAML workfiles, may contain cycles, and can be edited and run by multiple clients connected to a live server.
+
+The Workforce Server owns graph state, workspace management, scheduling, and shell execution. The React web editor and the CLI submit operations to the same server. Every web editor operation is available through the CLI. A request can run the full graph or a selected subgraph. A node can invoke another workfile as a shell command.
+
+A server hosts multiple isolated workspaces. A workspace linked to a workfile uses the file’s resolved absolute path as its ID unless the caller supplies `--name`. Each direct execution of a workfile gets a separate, temporary workspace, including when the same file is open for editing.
+
+### Deployment and trust model
+
+Workforce supports a single user on one machine, multiple users on a shared login host, and clients on networked hosts. The server binds to `127.0.0.1:5049` by default. Network access requires an explicit choice of bind address. `WORKFORCE_URL` selects the endpoint the CLI connects to.
+
+Anyone who can reach the endpoint can add or edit command nodes and execute them in any workspace. All subprocesses run under the server’s OS account, so every reachable client has that account’s execution permissions. Authentication and per-client OS identities are outside the architecture.
+
+## 2. Architecture components
+
+### 2.1 Workforce Server
+
+The server uses Flask and Socket.IO. `workforce server up` starts it in the background, or in the foreground with `--foreground`. A run or `workforce open` can start a local server on demand. `workforce server down` requests shutdown at the configured endpoint. Only one server can listen on a given address and port. A persistent systemd service is planned.
+
+An on-demand server stays up while runs or editing sessions are active and may exit once they finish. The workspace registry has no idle eviction while the server is running.
+
+**Workspace registry.** The registry maps workspace IDs to `ServerContext` instances. Registration happens explicitly through `workforce open`, `workforce space load`, or `workforce space new`, and implicitly when a run needs a workspace. Opening a linked workspace reuses its existing registration. Explicitly loading a duplicate ID returns an error. A workspace can be removed by an explicit unload, eligible `--autounload` cleanup, or server shutdown. Temporary workspaces from direct execution are cleaned up after their execution and output finalization finish.
+
+**Workspace context.** Each `ServerContext` owns its in-memory graph, mutation queue, serialized graph worker, event bus, output queue, client subscriptions, and subprocess and PID records. It also tracks the linked workfile and its link health when applicable. Contexts each own their mutable state.
+
+**Workfile link health.** If a linked file is moved or deleted, the server detects the broken link on the next attempted write. The workspace stays usable in memory. The web editor shows a red indicator and `workforce status` reports the broken link. `workforce space save <workspace> <workfile>` saves and relinks it.
+
+**REST API.** Workspace-scoped operations cover graph retrieval and editing, runs, wrappers, groups, status, output retrieval, and stop requests. A published OpenAPI specification describes the API. Mutations enter the owning workspace’s queue.
+
+**Socket.IO and the output queue.** Clients join the workspace room `ws:<workspace_id>`. Each workspace’s output queue publishes execution events to all its matching subscribers. Node subscriptions filter status and output by node ID. Each subscriber gets its own copy of matching events, so one runner client’s reads cannot consume another client’s output. Run results are delivered to the caller awaiting that request. Connections are scoped to their workspace. After a disconnect, clients can reload current state through REST. The event stream has no replay.
+
+**Graph worker.** The worker serializes graph mutations, wrapper changes, run registration, and subprocess results. It applies each change to the authoritative graph, evaluates scheduling, persists eligible state, and emits events. See Section 7 for subprocess concurrency.
+
+### 2.2 Web editor
+
+The editor uses React, TypeScript, React Flow, and Vite. Its index loads and unloads workfiles and opens workspace pages. Workspace pages support graph editing, live status and output, run controls, and the broken-link indicator. A JSON web bridge translates frontend actions into workspace-scoped REST calls. Socket.IO delivers live updates.
+
+### 2.3 CLI
+
+The CLI uses the same REST and Socket.IO interfaces as the web editor. Run commands block while the CLI subscribes to the selected nodes, prints results from the workspace output queue, and waits for the server’s result for that request. Commands and options are listed in Section 9.
+
+| Variable | Meaning |
+| --- | --- |
+| `WORKFORCE_URL` | Server endpoint. Defaults to `http://127.0.0.1:5049`. |
+| `WORKFORCE_WORKSPACE` | Default workspace path or ID when a command accepts an omitted workspace argument. |
+
+## 3. Workfile format and persistence
+
+### 3.1 Workfile
+
+Workfiles use YAML and the `.wf` extension. With executable permissions and the `#!/usr/bin/env workforce` shebang, a workfile can be invoked directly. A conversion script migrates existing GraphML workfiles to YAML.
+
+```yaml
 #!/usr/bin/env workforce
-name: species_correlation      # defaults to the filename
-wrapper: bash -c "{}"          # default; {} is replaced raw by the node command
+name: species_correlation
+wrapper: bash -c '{}'
 nodes:
   filter:
     command: |
-      tail -n +2 $DATA > filtered.tsv
+      tail -n +2 "$DATA" > filtered.tsv
     pos: {x: 100, y: 200}
   correlate:
-    command: python correlate.py filtered.tsv $OUT
+    command: python correlate.py filtered.tsv "$OUT"
     pos: {x: 350, y: 200}
 edges:
   e1:
     source: filter
     target: correlate
-    type: blocking             # or nonblocking
+    type: blocking
 groups:
   analysis: [filter, correlate]
-Commands and positions live in the same file, and diffs behave as ordinary YAML diffs. There is no schema version field.
-3.2 Nodes
-Each node is a shell command, keyed by a unique ID, with:
-• ID: user-chosen (--id) or generated. An ID already in use is an error.
-• command: the shell command; may be multi-line.
-• pos: canvas position.
-• status: idle, ready, run, running, ran or fail (Section 5.1).
-• errcode, stdout, stderr: captured results, stored in the workfile.
-• PID: server memory only.
-Editing a node’s command clears its captured output.
-3.3 Edges
-Edges are directed, keyed by a unique ID, with source, target, type and status.
-• Blocking (default): a prerequisite. The target cannot run until all its in-run incoming blocking edges are ready.
-• Non-blocking: can trigger the target without acting as an additional prerequisite.
-• status: ready while activated by successful completion of the source within a run; absent otherwise.
-The graph may contain cycles. It is not restricted to a DAG.
-3.4 Groups
-Groups are named collections of nodes, together with the edges interconnecting them. A group can be a target for run and stop commands. In the web editor, clicking a group selects its nodes, and selected nodes can be assigned to a group. (Not yet implemented.)
-3.5 Wrapper, parameters and output workfiles
-Wrapper. A graph-level template that wraps every node command. {} is replaced raw, with no quoting or escaping, and multi-line commands are supported. Because substitution is raw, a node command must be valid inside the wrapper (for example, double quotes inside the default bash -c "{}" need care). The wrapper is also where working directory, environment setup and containers are handled, for example cd ~/work; bash -c '{}' or docker run image bash -c "{}".
-Parameters. Parameters are environment variables only, placed ahead of the wrapper in the subprocess environment:
-DATA='results/species.tsv' OUT='results/species_correlation.tsv' ./species_correlation.wf -o results/species_correlation_out.wf
-Output workfile. -o <path> writes the same workfile with run state attached (status, errcode, stdout, stderr per node), forming an executable log. The path may equal the source workfile. Without -o, an executable run leaves the file untouched and keeps run state in memory.
-3.6 Persistence
-• For a workspace linked to a workfile, every graph mutation and every node status change triggers an atomic rewrite (write temporary file, then rename) performed by the graph worker.
-• External edits to a linked workfile are not detected and are overwritten by the next server write.
-• stdout and stderr are stored in the workfile with no size limit. Keep outputs small, for example with tail in the wrapper.
-• PIDs are never persisted.
-• There is no run history, undo/redo or versioning. Only the latest state exists.
-4. Execution lifecycle
-Execution is coordinated and performed entirely by the server. There are no run IDs; a run is not a stored object (see Section 5).
-1.  Run request. A user runs a workflow from the web editor, workforce space run, workforce <workspace> or ./workfile.wf.
-2.  Workspace resolution. The CLI starts the server if none is reachable, then loads the workfile as a workspace if needed.
-3.  Run registration. The server resolves the participating node set and enrols nodes (Section 5.2).
-4.  Dispatch. Nodes moved to run are launched by the execution engine as subprocesses, with the wrapper applied and parameters in the environment. The node becomes running and its PID is recorded in memory.
-5.  Monitoring. The server captures stdout, stderr and the exit code.
-6.  Completion. Exit code 0 sets ran. Any non-zero exit sets fail.
-7.  Persistence and broadcast. The state change is queued, persisted and delivered to subscribed clients.
-8.  Propagation. After ran, outgoing edges are activated and targets are evaluated (Section 5.3).
-9.  Completion for clients. A client’s run completes when none of its subscribed nodes is in ready, run or running.
-Nested workfiles. A node command may invoke another workfile (./child.wf). The invoked CLI finds the running server, registers the child as its own workspace, runs it, and returns when its subscribed nodes finish. The parent node completes with the CLI’s exit status.
-5. Scheduler and dependency semantics
-5.1 Node states
-State
-Meaning
-idle
-Not participating in any active run.
-ready
-Enrolled in a run and waiting for prerequisites or a trigger.
-run
-Dispatched for execution (transient).
-running
-Subprocess active.
-ran
-Completed with exit code 0.
-fail
-Exited non-zero, or marked failed after a server restart.
-Primary lifecycle: idle → ready → run → running → ran. Failure and retry: running → fail, then fail → run when a later run request includes the failed node. When an upstream node fails, enrolled downstream nodes return to idle.
-Status on nodes replaces run IDs and allowed-node tracking.
-5.2 Run boundary and enrolment
-A run request defines a node set D:
-• Nodes given by --nodes, --group, or the frontend selection.
-• --until X: X and all its ancestors. --from X Y: X, Y and all their descendants.
-• If nothing is defined or selected, D is the entire graph.
-Only nodes in D participate, and only edges with both endpoints in D take part in propagation. Nodes and edges outside D must not influence scheduling. A node outside D that previously ran does not satisfy a prerequisite.
-On registration, each node in D is handled by its current status:
-Current status
-Effect
-idle
-Becomes ready.
-running
-Unchanged; it keeps running.
-ran
-Unchanged.
-fail
-Becomes run (retry).
-Starting nodes: if every node in D was idle, nodes with in-degree zero within D are moved to run. If D contains failed nodes, those are the starting nodes and the in-degree rule is not applied.
-Because state lives on nodes and edges, several run requests can be active on one workspace and merge through these rules.
-5.3 Dependency readiness and propagation
-When a node completes with ran, each outgoing edge inside D is set to ready and an edge-status event is emitted. Each such change triggers a check of the target node (when it is enrolled):
-• Blocking: the target becomes runnable when every incoming blocking edge from a node in D is ready.
-• Non-blocking: a ready non-blocking edge triggers the target if no incoming blocking edge from D is still outstanding.
-• When the target is dispatched, the activation flags on its incoming edges are consumed (cleared) and the target moves to run.
-5.4 Cycles and repeated triggers
-Workforce supports cyclic graphs and repeated activation. Activations are consumed on dispatch, and the node stays enrolled so later activations can trigger it again. There is no iteration limit, which suits continuous programs and loops. Commands and graph design provide the stopping condition, or the user stops the nodes (Section 5.6).
-5.5 Failure
-A non-zero exit sets the node to fail. The workspace output stream delivers the error code and stderr to subscribed clients. Enrolled downstream nodes return to idle. A retry is a new run request that includes the failed node.
-5.6 Stopping
-workforce space stop terminates the PIDs of the selected nodes, a group, or all running nodes in the workspace. There is no graceful stop, signal escalation or timeout. A killed node exits non-zero and is handled as a failure.
-5.7 Limits
-There are no server-enforced limits: no cap on concurrent subprocesses, no per-node timeout and no maximum iterations. Resource management (SLURM srun, containers, working directory) is the wrapper’s job. A wrapper that queues for a long time simply leaves the node running.
-6. Communication architecture
-Communication
-Protocol
-Purpose
-Web Editor → Server
-HTTP REST
-Graph operations, edits and run requests
-CLI → Server
-HTTP REST
-Workflow management and run requests
-Web Editor ↔ Server
-Socket.IO
-Live graph, status and output updates
-CLI ↔ Server
-Socket.IO
-Subscribed node output while a run blocks
-Server → Subprocess
-OS process execution
-Launch wrapped shell commands
-Subprocess → Server
-Process monitoring, stdout, stderr
-Execution results
-Mutation consistency. All client-originated mutations follow Client → REST API → Workspace Mutation Queue → Graph Worker → in-memory graph → workfile. Concurrent edits from several browser tabs, or from the CLI and web together, are resolved by queue order. Execution state changes use the same queue.
-Event isolation. Each workspace has the room ws:<workspace_id>. Clients subscribed to one workspace never receive another workspace’s events.
-7. Execution and concurrency model
-• Each workspace has its own ServerContext and graph worker; graph mutations are serialized within it.
-• Subprocesses run independently of the worker, so mutation processing is never blocked.
-• Any number of eligible nodes may run concurrently.
-• Each subprocess is associated with its workspace and node ID, and its PID is held in the ServerContext.
-• Process completion is reported back to the owning ServerContext as a queued state change.
-• Workspace state is isolated from all other workspaces.
-8. Failure and recovery
-• Server restart or shutdown: subprocesses are not adopted. Nodes that were running are marked fail.
-• Broken workfile link: flagged to clients (Section 2.1); the in-memory workspace continues.
-• Client disconnect: no replay; the client reconnects and reloads through REST.
-• Duplicate IDs: a request that reuses a workspace or node ID is rejected with an error.
-• Port conflict: a second server on the same port fails to start.
-9. CLI reference
-Workspace arguments accept a workfile path or a workspace ID. <cmd> is a command string.
-Server and status
-Command
-Description
-workforce server up [--foreground]
-Start the server in the background, or in the foreground.
-workforce server down
-Send a shutdown request to the server at WORKFORCE_URL.
-workforce server ps [workspace]
-List running nodes in the queue.
-workforce server top <workspace> -n 2
-Same as ps, refreshing.
-workforce status
-Show workspaces on the server and the URL.
-Workspaces
-Command
-Description
-workforce space load <workfile> [--name <id>] [--autounload]
-Add a workfile to the server, optionally with its own ID. With --autounload, unload when the run finishes.
-workforce space load -r <workfiles>
-Load each workfile in a list, like pip install -r.
-workforce space unload <workspace>
-Remove the workspace from the server.
-workforce space new <workspace>
-Create a blank workspace. If a path, create a blank workfile then load it. Alias: workforce new.
-workforce space save <workspace> <workfile>
-Save and relink the workspace to that workfile. Alias: workforce save.
-workforce space ps
-List running nodes in the queue.
-Running and stopping
-Command
-Description
-workforce space run <workspace>
-Run the workspace. Alias: workforce <workspace>.
-... --nodes n1 n2
-Run with the specific nodes as the set D.
-... --group <groupid>
-Run the nodes in a group.
-... --until n1
-Run from in-degree 0 to n1.
-... --from n1 n2
-Run from n1, n2 to out-degree 0.
-... --wrapper '<wrapper>'
-Run with a specific wrapper.
-workforce space stop [--node n1 n2 | --group g1]
-Kill the processes of those nodes or group, or all if none given.
-Wrapper, nodes, edges and groups
-Command
-Description
-workforce wrapper cat <workspace>
-View the wrapper.
-workforce wrapper edit <workspace> '<wrapper>'
-Change the wrapper.
-workforce node add <workspace> <cmd> [--id ID] [--after ID] -x X -y Y
-Add a node and print its ID. --id must be unique. --after also draws an edge from that node (default offset +100 in x).
-workforce node edit status <workspace> <id> <status>
-Change node status.
-workforce node edit command <workspace> <id> <cmd>
-Change the command and clear the log.
-workforce node edit name <workspace> <id> <name>
-Change the node name.
-workforce node ls <workspace>
-List nodes and IDs.
-workforce node status --id <id> <workspace>
-Show node and edge information including logs.
-workforce node open <workfile> --id <id>
-Load every .wf referenced in the node’s command into the server.
-workforce edge add <workspace> <src> <tgt> [--blocking | --nonblocking]
-Add an edge (blocking by default).
-workforce edge edit type <workspace> <id> --blocking | --nonblocking
-Change the edge type.
-workforce edge ls <workspace>
-List edges and IDs.
-workforce group add <workspace> <nodeIDs>
-Add nodes (and their interconnecting edges) to a group.
-workforce group ls <workspace>
-List groups.
-workforce group rm <workspace> <groupID>
-Remove a group.
-Running a workfile directly (./workfile.wf, or workforce <workspace>) behaves as workforce space run and starts a server if needed.
-10. Web editor interaction reference
-Interaction
-Action
-Index page
-Load and unload workfiles as workspaces.
-Double-click a node
-Edit its command.
-Double-click empty canvas
-Add a node.
-Drag from right (source) handle to left (target) handle
-Draw a blocking edge.
-Shift + right-click drag
-Draw a non-blocking edge.
-Double-click or right-click an edge
-Change its type.
-r
-Run (from selected nodes, or the default selection if none).
-d
-Delete selected nodes.
-w
-Edit the wrapper.
-e
-Edit the selected node.
-c
-Clear the selected nodes’ log.
-o
-Open any .wf files referenced in the selected node’s command.
-Click a group
-Select the group’s nodes.
-Assign selected nodes to a group
-Add them to a named group.
-Log shortcut
-View a node’s PID, error code, stdout and stderr.
-If no nodes are selected, a run uses failed nodes first and in-degree-zero nodes otherwise (Section 5.2).
-11. Architectural constraints
-1.  One machine-wide Workforce Server per port, managing multiple workspaces.
-2.  Each workspace has an isolated ServerContext.
-3.  The server is the authoritative owner of workflow state and executes all shell commands.
-4.  Each workspace has a serialized graph mutation worker; all mutations pass through its queue.
-5.  YAML workfiles are the durable storage. Writes are atomic.
-6.  Web and CLI clients communicate only through the server REST API and Socket.IO.
-7.  Real-time updates use workspace-isolated rooms.
-8.  Subprocess execution must not block mutation processing.
-9.  PIDs are held in server memory only.
-10.  Node states are idle, ready, run, running, ran and fail. There are no run IDs.
-11.  The scheduler supports blocking and non-blocking dependencies, cyclic graphs and repeated triggers.
-12.  Runs may use the full graph or an induced subgraph, and the run boundary constrains propagation.
-13.  Every web operation is available from the CLI.
-14.  The server binds to localhost by default.
-12. Architecture diagram requirements
-Use a landscape, left-to-right composition: Users → Web Editor / CLI → Workforce Server (Scheduler + Execution Engine) → Shell Subprocesses. YAML workfiles sit below the server, connected to their ServerContexts.
-Include:
-• One prominent Workforce Server container with a Workspace Registry.
-• Multiple separately coloured ServerContext containers, each with a serialized graph worker, mutation queue and in-memory PID table.
-• A REST API and Socket.IO event layer, with a web bridge between the frontend and the REST API.
-• A React Flow workflow canvas and a CLI client, with the CLI shown auto-starting the server.
-• An integrated scheduler and execution engine.
-• Server-launched shell subprocesses downstream of the server.
-• Multiple YAML workfile icons, including an executable run with in-memory state and an -o output workfile.
-• Live event feedback to the web editor, and a red broken-link indicator.
-• A compact legend of node states: idle → ready → run → running → ran, plus fail.
-• A cyclic workflow example.
-• Explicit full-graph and subset-run boundaries.
-• A nested workfile example (a node command invoking another workfile).
-Visual
-Meaning
-Solid arrows
-HTTP REST requests and responses
-Dashed arrows
-Socket.IO events
-Distinct execution-coloured arrows
-Server-launched subprocess execution
-Separate coloured containers
-Workspace isolation
-File icons
-YAML workfiles
-Numbered arrows
-Execution lifecycle
-13. Explicit anti-requirements
-The architecture must not depict:
-• A cloud-distributed microservices system.
-• A database server or GraphML replacing YAML workfile persistence.
-• Direct web or CLI writes to workfiles.
-• Clients mutating server-owned graph state directly.
-• A single shared graph state across workspaces.
-• A separate Runner Client or external execution service.
-• Run IDs or stored run objects.
-• A DAG-only workflow model.
-• Dependency propagation outside a run’s induced subgraph.
-• Subprocess execution blocking the graph mutation worker.
-• Authentication, execution limits or timeouts as server features.
-14. Changes from v1
-• GraphML replaced by executable YAML workfiles with -o output workfiles.
-• Server auto-started by run commands; planned systemd service; localhost-only by default.
-• Run IDs and allowed-node tracking replaced by node states idle → ready → run → running → ran, with enrolment rules.
-• PIDs moved out of the workfile into server memory.
-• Failure now resets downstream nodes to idle; server restart marks running nodes fail.
-• Added workspace naming, link health, groups, nested workfiles, per-client output subscriptions, no execution limits and a full CLI reference.
-15. Open questions
-1.  Run linkage. Is a workspace created by ./workfile.wf linked to the source file (so web edits during the run are written back) or detached and in memory only?
-2.  Parameter forwarding. How does the CLI decide which environment variables to send to the server (all, a declared list, or only those given inline)? What happens when concurrent runs of one workspace carry different parameters?
-3.  Wrapper override. Where is --wrapper stored without run objects, and does it affect other concurrent runs of the workspace?
-4.  Shared machines. One server per machine runs subprocesses as the server’s OS user. Is that acceptable on a shared login node?
-5.  Cycle state. After a node in a cycle completes, does it show ran until re-triggered or return to ready? From which statuses can an activation re-trigger it?
-6.  Mixed enrolment. If D contains ran and idle nodes but no failed nodes, nothing starts under the current rule, because ran nodes do not re-activate their edges. Intended?
-7.  Failure scope. Are branches not downstream of a failure unaffected? Are edge flags cleared on failure?
-8.  Completion and exit codes. Is the quiescence rule in Section 4 correct, and does the CLI exit non-zero when any subscribed node fails (needed for nested workfiles)?
-9.  Autounload. Does an autounloaded workspace stay if other clients are subscribed? What happens on error?
-10.  Restart. Besides running, how should persisted ready and run states be treated on load?
-11.  Selection semantics. Selected nodes now define the run boundary, replacing the v1 rule where they only chose start nodes in a full-graph run. Confirm.
-12.  Groups. Can a node belong to several groups? Are group IDs unique per workspace?
-13.  CLI consistency. Bare workforce appears as both help and open-web-app. server open and space load, -name and --name, and server ps and space ps overlap. node edit name needs clarifying against node ID.
+```
+
+The name defaults to the filename. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
+
+### 3.2 Nodes
+
+A node is keyed by a unique ID, supplied with `--id` or generated by the server. It stores a shell command, canvas position, and status (`idle`, `ready`, `run`, `running`, `ran`, or `fail`). Its latest result can include `errcode`, `stdout`, and `stderr`. Editing its command clears its captured output. The PID lives in server memory for the lifetime of the subprocess.
+
+### 3.3 Edges
+
+Each directed edge has a unique ID, source, target, and type. A blocking edge is a prerequisite. A non-blocking edge can trigger a target once its enabled blocking prerequisites are satisfied. An edge’s `ready` flag is a pending activation. Flags are consumed at dispatch and scoped to the enabled edges of active selections. See Section 5 for activation and cycle rules.
+
+### 3.4 Groups
+
+Groups are named collections of nodes and the edges between those nodes. They can serve as run and stop targets. The planned editor interactions select a group’s nodes or assign the current selection to a group.
+
+### 3.5 Wrappers and parameters
+
+The graph wrapper is a shell template applied to every command. The default is `bash -c "{}"`. Substitution replaces `{}` with the command verbatim, including multi-line commands. The wrapper author is responsible for shell quoting. Wrappers can set the working directory, load an environment, or launch a container or batch scheduler.
+
+A request may supply `--wrapper` as an outer template. The server substitutes the node command into the graph wrapper, then substitutes that result into the request wrapper. For example, `--wrapper 'cd /work && {}'` applies the requested working directory before running the graph’s wrapped command. Wrapper chaining is required. Both graph wrapper edits and the application of a request wrapper are ordered by the workspace mutation queue.
+
+The CLI sends exported environment variables with names matching `[A-Z][A-Z0-9_]*`. Variables supplied inline before an invocation are included by the same rule. The server overlays the supplied values on the subprocess environment so the entire wrapper chain can read them. It passes values as environment entries and preserves spaces, quotes, and newlines in those values.
+
+When a node is first enrolled for execution, the worker captures its effective wrapper and parameter values. An overlapping request joins the node’s existing execution with those settings. An execution already enrolled can therefore use different settings from newly enrolled nodes in the same request. Later wrapper edits apply to nodes enrolled after the edit.
+
+### 3.6 Linked, detached, and output workfiles
+
+**Linked workspaces.** The graph worker atomically rewrites the linked workfile after graph mutations and execution-state changes. It writes a temporary file, then renames it over the destination. A linked workspace treats in-memory state as authoritative. External file edits can be overwritten by the next server write. The workfile stores the latest node outputs with no size limit. Workforce has no undo, versioning, or stored run history.
+
+**Direct execution.** `./workfile.wf` and `workforce <workfile-path>` load the workflow definition into a temporary detached workspace with fresh execution state. They leave the source workfile untouched. Use `workforce open <workfile>` to edit the linked workflow in the browser and run it there.
+
+**Output workfile.** A direct invocation can specify `-o <path>`. The CLI converts `-o` to an output-path field in the request alongside the parameter environment, and the server exposes the path to the wrapper chain as `OUTPUT`. The server resolves symlinks when checking that the destination differs from the source, both at admission and before writing. On completion, it atomically writes the graph and the latest status, exit code, stdout, and stderr per node to the destination as YAML, with the Workforce shebang and executable permission. A failed run can still produce this snapshot. The server reports a write failure as an unsuccessful result for the caller. Without `-o`, the detached workspace holds its state in memory until cleanup.
+
+```sh
+DATA=results/species.tsv OUT=results/species_correlation.tsv \
+  ./species_correlation.wf -o results/species_correlation_out.wf
+```
+
+Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. The CLI resolves relative source and output paths from its invocation directory before submitting them. The server interprets the paths on its filesystem, including when the client connects remotely. PIDs and active scheduling state are never restored from workfile output.
+
+## 4. Execution lifecycle and client results
+
+1. **Resolve the workspace.** The CLI connects to the server and starts a local server on demand. `workforce space run` uses a workspace ID or loads a linked workfile. A direct workfile invocation creates a detached workspace as described in Section 3.6.
+2. **Register the request.** The graph worker resolves and validates the selected node set, enrols nodes and edges, and associates the caller’s result subscription before any dispatch. It keeps the selection and completion state in memory for the duration of the request. Workforce has no run IDs or stored run objects.
+3. **Dispatch and monitor.** The engine launches runnable nodes with the captured wrapper and parameters, tracks their PIDs, captures stdout and stderr, and queues their results for the worker.
+4. **Publish node results.** The worker sets the node to `ran` on exit code zero or `fail` on a nonzero exit. It records the latest output and publishes a node event with the node ID, stdout, stderr, and process exit code. Both success and failure produce output events. A runner client prints the node identifier and sends each stream to the corresponding CLI output stream.
+5. **Propagate and settle.** The worker applies dependency activations and failure effects before checking whether a selection is finished. A node that can dispatch again as a result of those changes remains part of the active selection.
+6. **Return the request result.** The server sends the caller its terminal result once the selected nodes are settled and any requested output workfile is finalized. The CLI exits zero if every selected node completed successfully or was already `ran` when accepted and remained successful. It exits nonzero for a rejected request, a selected node failure, a node skipped after upstream failure, a selection blocked without any remaining way to progress, or an output workfile write error. A later retry by another caller does not erase a failure observed by the first request. A failed branch does not prevent an independent selected branch from finishing before the result is sent.
+
+A node can invoke `./child.wf`. The server provides its reachable endpoint to subprocesses through `WORKFORCE_URL` so the child CLI connects to the same server. The child runs in its own detached workspace and returns its terminal exit code. The server observes that code as the parent node’s subprocess result.
+
+## 5. Scheduler and dependency semantics
+
+### 5.1 Node states
+
+| State | Meaning |
+| --- | --- |
+| `idle` | Available for enrolment. |
+| `ready` | Enrolled and waiting for an entry point or dependency activation. |
+| `run` | Dispatched and awaiting subprocess launch. |
+| `running` | Subprocess active. |
+| `ran` | The last execution succeeded. An enrolled node can be reactivated. |
+| `fail` | The last execution failed, or a persisted running process was lost on restart. |
+
+The normal path is `idle` → `ready` → `run` → `running` → `ran`. A nonzero exit leads to `fail`. A selected failed node can retry under Section 5.2.
+
+### 5.2 Run boundaries, overlap, and starting nodes
+
+Each request selects a node set `D`. An explicit `--nodes`, `--group`, or editor selection defines `D` directly. `--until X` includes `X` and its ancestors. `--from X Y` includes `X`, `Y`, and their descendants. With no selection, `D` is the whole graph. The induced subgraph contains every edge with both endpoints in `D`.
+
+An accepted request enables the edges in its induced subgraph while the selection is active. The scheduler uses the union of those enabled edges. This allows shared nodes to connect overlapping selections while preserving the boundary of each accepted request. An edge with endpoints enrolled by separate requests remains disabled unless at least one active selection includes both endpoints. A node can have at most one active subprocess.
+
+The worker checks existing states before changing them. Newly enrolled `idle` nodes become `ready`, and existing `ready`, `run`, and `running` nodes retain their state. The worker applies these start rules in order.
+
+1. **Already active.** If the selection includes an existing `ready`, `run`, or `running` node, registration only enrols the additional work. It dispatches no additional starting nodes at registration. Enabled edges can carry completion into the added nodes. After processing completions and their resulting activations, if no further subprocess or queued dispatch can advance this selection, the worker applies the next applicable start rule to its deferred entry points. It does this before reporting that the selection is blocked.
+2. **Retry.** If the selection included failed nodes at registration and is ready to start, retry the first still-failed nodes in dependency order. These are failed nodes with no other selected failed node upstream in the induced subgraph. A retry seed dispatches directly. Its selected downstream nodes return to `ready` if they have no pending dispatch or active subprocess. This includes previously completed descendants, which can then run again as dependencies are satisfied. A failure that occurs after registration is not automatically retried by that request.
+3. **Fresh or partially complete.** In a wholly idle selection, dispatch the nodes with in-degree zero. Both edge types count toward in-degree. If some selected nodes were already `ran`, keep those nodes in `ran` and calculate starting-node in-degree among the newly ready nodes. For newly enrolled nodes, treat an enabled incoming blocking edge from a selected, previously successful node as satisfied once. This also applies when another prerequisite still has to finish. A previously successful node outside the selection supplies no initial activation.
+
+If a selection has pending work but cannot start because it has neither a valid entry point nor existing active work that can advance it, reject it with a client error before committing enrolment. A selection consisting entirely of successful nodes can complete immediately. After admission, if work becomes blocked with no active subprocess, dispatch, or pending activation that can advance it through enabled edges, the server returns a nonzero result for the affected selection.
+
+**Overlap example.** With `A → B → C` initially idle, the first request selects `A` and `B`. It enrols both and dispatches `A`. The next request selects `B` and `C`. It enrols `C`, joins the already ready `B`, and starts no new node. Completion of `A` enables `B` to dispatch, and completion of `B` can then trigger `C`. The first caller can finish when `A` and `B` settle. The second waits for `B` and `C`.
+
+| Selection and initial state | Expected scheduling |
+| --- | --- |
+| `A → B → C`, with `A` already `ran` and `B` and `C` idle. | `B` dispatches, then its success activates `C`. `A` keeps its prior result. |
+| `A → B → C`, with `A` and `C` failed and `B` previously successful. | `A` retries first. `B` and `C` return to `ready` and wait for upstream completion. |
+| `A → B` exists, and two requests select only `A` and only `B`, respectively. | Both nodes can dispatch independently. Neither selection enables `A → B`. |
+
+### 5.3 Dependency readiness and propagation
+
+A successful node completion activates its enabled outgoing edges. A target can dispatch when it has an incoming activation and every enabled incoming blocking edge is satisfied. A non-blocking activation can trigger the target under the same blocking prerequisite rule. An edge flag is Boolean. Arrivals before a dispatch can coalesce. Dispatch consumes the target’s pending incoming activations. An activation that arrives during a subprocess is eligible for evaluation when that subprocess settles.
+
+The scheduler evaluates enrolled targets in `ready` or `ran`. A target in `run` or `running` cannot dispatch a second subprocess concurrently. When a selection ends, edge flags whose edges no longer belong to any active selection are cleared.
+
+### 5.4 Cycles and repeated triggers
+
+A cyclic graph requires a usable entry point. A fresh selection consisting only of a closed cycle has no node with in-degree zero and returns a client error. One way to start a cycle is to select an entry node outside the cycle that sends a non-blocking activation to a cycle node whose blocking prerequisites can be satisfied. For example, `start → A → B → A` can use a non-blocking edge from `start` to `A` and a non-blocking feedback edge from `B` to `A`. Making the feedback edge blocking would leave `A` waiting for `B` at startup.
+
+A successful node stays `ran` until a fresh activation dispatches it again or it is explicitly re-enrolled for retry. While the selection remains active, repeated activations can continue without an iteration limit. The workflow’s commands and dependencies, or a stop request, determine when the cycle ends.
+
+### 5.5 Failure and stopping
+
+On failure, the worker follows enabled edges and returns waiting downstream nodes to `idle`, clearing their pending activations and reporting them as skipped to affected callers. Independent branches continue. Downstream subprocesses that are already active retain their state until they finish or are stopped. A new request that selects failed nodes can retry them.
+
+`workforce space stop` kills the running subprocesses for the selected nodes, a group, or the whole workspace. The resulting nonzero exits follow the same failure and result rules. Stopping uses the recorded PIDs. Graceful stopping and signal escalation are outside the design.
+
+### 5.6 Execution limits
+
+Eligible nodes can run concurrently. Workforce imposes no concurrency cap, per-node timeout, or iteration limit. The wrapper handles resource management, including SLURM submission, containers, and working directories. A wrapper waiting in an external queue remains `running` until its subprocess exits.
+
+## 6. Communication and consistency
+
+| Direction | Protocol | Purpose |
+| --- | --- | --- |
+| Web editor or CLI → server | HTTP REST | Workspace operations, graph edits, run and stop requests. |
+| Server → web editor or CLI | Socket.IO | Workspace-scoped status, subscribed node output, and caller results. |
+| Server → subprocess | Operating system process API | Launch the wrapped command with its environment. |
+| Subprocess → server | Process monitoring and I/O | Report stdout, stderr, and exit code to the owning context. |
+
+Client mutations travel from REST to the workspace queue, then to the graph worker, in-memory graph, and applicable workfile. Concurrent client edits are ordered by the queue. Execution results use the same queue. Workspace state and events are isolated from other workspaces.
+
+## 7. Execution and concurrency model
+
+Subprocess launch and monitoring do not block the workspace’s graph worker. Each subprocess belongs to one workspace and one node. The engine queues results with the subprocess identity so the worker can distinguish successive executions of the same node. A late result cannot update a deleted node or a replacement created with the same node ID.
+
+## 8. Failure and recovery
+
+- After a restart, the server does not adopt former subprocesses. Persisted `running` nodes are marked `fail` when their linked workfile is loaded. Active subscriptions, edge readiness, and enrolment are held in memory.
+- A broken linked workfile leaves the workspace available in memory. Saving to a new path restores the link.
+- A disconnected client can reload current graph state and results through REST. The workspace continues execution.
+- Duplicate workspace or node IDs are rejected. A second server trying to bind the same address and port fails to start.
+
+## 9. CLI reference
+
+Workspace arguments accept a workfile path or a workspace ID. The server executes every run command. Bare `workforce` prints help. Use `workforce open` to open the browser and `workforce <workfile-path>` to execute a detached workfile.
+
+### Server and workspaces
+
+| Command | Behavior |
+| --- | --- |
+| `workforce server up [--foreground]` | Start the local server. |
+| `workforce server down` | Request shutdown at `WORKFORCE_URL`. |
+| `workforce server ps [<workspace>]` | List running nodes in one workspace or across the server. |
+| `workforce server top <workspace> -n 2` | Refresh the running-node view every two seconds. |
+| `workforce status` | Show the endpoint and registered workspaces, including broken links. |
+| `workforce open [<workspace>]` | Open a workspace in the browser, loading a linked workfile as needed. Use the index when there is no explicit or default workspace. |
+| `workforce space load <workfile> [--name <id>] [--autounload]` | Register a linked workfile. `--autounload` requests cleanup on run completion. |
+| `workforce space load -r <workfiles>` | Load workfiles listed in a file. |
+| `workforce space unload <workspace>` | Remove the workspace from the registry. |
+| `workforce space new <workspace>` | Create a blank workspace. A path also creates a linked workfile. Alias `workforce new`. |
+| `workforce space save <workspace> <workfile>` | Save and relink a workspace. Alias `workforce save`. |
+| `workforce space ps [<workspace>]` | List running nodes in the selected or default workspace. |
+
+### Running and stopping
+
+| Command or option | Behavior |
+| --- | --- |
+| `workforce space run <workspace>` | Run a registered workspace or load a linked workfile and run it. |
+| `workforce <workspace-id>` | Run a registered workspace. |
+| `./workfile.wf` or `workforce <workfile-path>` | Run a temporary detached workspace created from the workfile. |
+| `--nodes n1 n2` | Select exactly these nodes. |
+| `--group <group-id>` | Select the group’s nodes. |
+| `--until n1` | Select `n1` and its ancestors. |
+| `--from n1 n2` | Select `n1`, `n2`, and their descendants. |
+| `--wrapper '<template>'` | Apply an outer wrapper template to the new execution. |
+| `-o <path>` | Write the executable output workfile for a direct invocation. |
+| `workforce space stop [<workspace>] [--nodes n1 n2 \| --group g1]` | Kill running subprocesses for the specified nodes or group, or all running nodes in the workspace when no filter is given. `--node` is an alias for `--nodes`. |
+
+### Wrapper and graph operations
+
+| Command | Behavior |
+| --- | --- |
+| `workforce wrapper cat <workspace>` | View the graph wrapper. |
+| `workforce wrapper edit <workspace> '<template>'` | Change the graph wrapper through the mutation queue. |
+| `workforce node add <workspace> <cmd> [--id ID] [--after ID] -x X -y Y` | Add a node and print its ID. `--after` draws an edge from an existing node and defaults to a horizontal offset of 100. |
+| `workforce node edit status <workspace> <id> <status>` | Change node status. |
+| `workforce node edit command <workspace> <id> <cmd>` | Change a node command and clear its output. |
+| `workforce node edit name <workspace> <id> <name>` | Rename a node. The relationship between name and ID is open. |
+| `workforce node ls <workspace>` | List nodes and IDs. |
+| `workforce node status --id <id> <workspace>` | Show node and edge details, including output. |
+| `workforce node clear <workspace> <id>...` | Clear the specified nodes’ captured output. |
+| `workforce node rm <workspace> <id>...` | Remove nodes and their incident edges and group memberships. |
+| `workforce node open <workspace> --id <id>` | Open `.wf` files referenced in the node command through the linked workspace flow. |
+| `workforce edge add <workspace> <src> <tgt> [--blocking \| --nonblocking]` | Add an edge. Defaults to blocking. |
+| `workforce edge edit type <workspace> <id> --blocking \| --nonblocking` | Change an edge’s type. |
+| `workforce edge ls <workspace>` | List edges and IDs. |
+| `workforce group add <workspace> <node-id>...` | Create a group containing the nodes and their interconnecting edges. |
+| `workforce group ls <workspace>` | List groups. |
+| `workforce group rm <workspace> <group-id>` | Remove a group. |
+
+## 10. Web editor interaction reference
+
+| Interaction | Action |
+| --- | --- |
+| Index page | Load, open, or unload linked workspaces. |
+| Double-click a node | Edit its command. |
+| Double-click empty canvas | Add a node. |
+| Drag from source handle to target handle | Draw a blocking edge. |
+| Shift + right-click drag | Draw a non-blocking edge. |
+| Double-click or right-click an edge | Change its type. |
+| `r` | Run the selected subgraph, or the whole graph when nothing is selected. |
+| `d` | Delete selected nodes. |
+| `w` | Edit the graph wrapper. |
+| `e` | Edit the selected node. |
+| `c` | Clear the selected nodes’ logs. |
+| `o` | Open `.wf` files referenced in the selected node’s command. |
+| Click a group | Select its nodes. Planned. |
+| Assign selected nodes to a group | Add them to a named group. Planned. |
+| Log shortcut | View a node’s PID, exit code, stdout, and stderr. |
+
+## 11. Architectural constraints
+
+- The server owns graph state and subprocess execution. The web editor and CLI use REST and Socket.IO.
+- Each workspace has a serialized mutation worker, isolated state, and an output queue shared by its subscribers.
+- YAML is the durable storage. Linked writes and explicit output workfiles use atomic replacement. Direct execution leaves its source untouched.
+- Execution state uses node and edge states plus temporary selection and subscription state. PIDs and active selections live only in memory.
+- Full and partial selections use induced subgraphs. Overlapping requests share enrolled nodes through enabled edges. Cycles and repeated triggers are supported.
+- Every web operation is available from the CLI. The server listens on localhost by default.
+
+## 12. Architecture diagram requirements
+
+Use a left-to-right landscape composition showing users, web editor and CLI, Workforce Server, and shell subprocesses. Place YAML workfiles below the server and connect them to their workspace contexts.
+
+Show the React Flow editor and web bridge, the CLI’s on-demand startup, the REST API and Socket.IO layer, and the workspace registry. Show multiple `ServerContext` instances, each with a graph worker, mutation queue, output queue, and in-memory PID table. Show the enabled edge boundary of a full graph and a selected subgraph, a cycle with an entry node, and a node that invokes a nested workfile.
+
+Distinguish a linked workfile with a broken-link indicator, a direct invocation that reads its source into memory, and a separate `-o` output workfile. Include live feedback to clients and a compact node-state legend.
+
+| Visual | Meaning |
+| --- | --- |
+| Solid arrows | REST requests and responses. |
+| Dashed arrows | Socket.IO events. |
+| Distinct execution color | Server-launched subprocesses. |
+| Separate colored containers | Workspace isolation. |
+| File icons | YAML workfiles. |
+| Numbered arrows | Execution lifecycle. |
+
+## 13. Architecture exclusions
+
+- Cloud-distributed microservices, a database server, GraphML storage, and a separate runner or external execution service.
+- Client-owned graph mutations or client writes to workfiles.
+- Shared mutable graph state across workspaces.
+- Run IDs, stored run objects, and dependency propagation on edges outside all active selections.
+- A DAG-only scheduler or subprocess execution that blocks the graph mutation worker.
+- Server authentication, execution limits, and timeouts.
+
+## 14. Changes from the previous specifications
+
+Version 2.0 introduced executable YAML workfiles, workspace-local scheduling, on-demand server startup, node states in place of durable run records, nested workflows, and in-memory PID tracking.
+
+Version 2.1 specifies the endpoint trust model, merged subgraph enrolment, start and retry rules, cyclic entry points, workspace output delivery, and terminal CLI results. It also separates linked editing from detached execution and defines environment forwarding, wrapper chaining, and the `-o` output contract.
+
+## 15. Open questions
+
+1. Should `--autounload` keep a linked workspace loaded while other clients are subscribed or work remains active? Should a failed run trigger the same cleanup?
+2. How should persisted `ready` and `run` statuses be normalized when reloading a linked workfile?
+3. Can a node belong to multiple groups, and are group IDs unique per workspace?
+4. Does the proposed `workforce node edit name` command change the node’s ID or a separate display name?
+5. When a graph edit removes a selected node or changes a dependency during execution, how should the worker update the active selection and report its outcome?

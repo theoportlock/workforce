@@ -1,37 +1,50 @@
 # Workforce CLI specification
 
-This document defines the CLI for the workspaces and workflow graphs described in
-[spec.md](spec.md). The browser and CLI use the same workspace operations.
+This plan defines the CLI for Workforce. The browser and CLI use the same
+workspace operations, and the server executes every workflow command.
+[Workforce architecture specification](notes/newspec_claude.md)
 
 ## Entry points and workspace resolution
 
 | Command | Behavior |
 | --- | --- |
 | `workforce` | Print help and exit. |
-| `workforce open [<workspace>]` | Open the workspace in the browser. Open the server index if there is no workspace target or default. |
-| `workforce space run [<workspace>]` | Run a workflow. `workforce run` is an alias. |
-| `workforce <workfile> [args...]` | Run a workfile using the same behavior as `workforce space run`. |
+| `workforce open [<workspace>]` | Open the workspace in the browser, loading a linked workfile as needed. Open the server index if no workspace resolves. |
+| `workforce space run [<workspace>]` | Run a registered workspace, or load a linked workfile and run it. `workforce run` is an alias. |
+| `workforce <workspace-id> [<run-options>]` | Run an already registered workspace by ID. |
+| `./workfile.wf [<run-options>] [-o <path>]` or `workforce <workfile-path> [<run-options>] [-o <path>]` | Execute the workfile in a fresh detached workspace and leave the source file untouched. |
 
-`workforce open` may start the local server and load a workfile. It is the entry
-point for opening the browser. Bare execution accepts recognizable workfile paths
-such as `Workfile`, paths ending in `.wf` or `.graphml`, and existing file paths.
-Subcommand names take precedence. Unrecognized bare words produce a usage error.
-Use an explicit run command for a workspace name, ID, or URL.
+`workforce open` and run commands can start a local server on demand. A detached
+invocation gets its own workspace even if the same source is open for editing or
+another invocation of the file is running. Bare workfile execution accepts `.wf`
+paths and other recognizable YAML workfile paths, such as `./Workfile`. Existing
+GraphML workfiles require conversion to YAML. Subcommand names take precedence
+over bare targets, and recognizable workfile paths select detached execution.
+Use `workforce space run <workspace>` for a linked workspace identified by a file
+path, an ID that resembles a file path, or a workspace URL. A bare target that
+resolves to neither a subcommand, workfile path, nor workspace ID produces a
+usage error.
 
-`<workspace>` accepts a workfile path, the ID or unique name of a loaded
-workspace, or its full workspace URL. Resolve a file by its canonical path on
-the selected server and reuse its existing registration. If the command permits
-an omitted target, use `WORKFORCE_WORKSPACE`, then `./Workfile` if present.
-`WORKFORCE_WORKSESSION` is a compatibility alias for `WORKFORCE_WORKSPACE`.
-Workspace commands that require a target report an error when none resolves.
+`<workspace>` accepts a workfile path, a registered workspace ID, or a full
+workspace URL. For linked operations, resolve a file by its canonical path on
+the selected server and reuse its existing registration. The canonical path is
+the default workspace ID. `space load --name <id>` assigns an explicit ID. For
+commands that accept a default workspace, use `WORKFORCE_WORKSPACE`, its legacy
+alias `WORKFORCE_WORKSESSION`, then `./Workfile` if present. Workspace commands
+that require a target report an error when none resolves.
 
 An explicit workspace URL identifies both the workspace and its server. A
 conflicting `--server-url` is a usage error. For other targets, resolve the server
 in this order.
 
 1. `--server-url <url>`
-2. `WORKFORCE_SERVER_URL`, with `WORKFORCE_URL` as a compatibility alias
-3. `http://127.0.0.1:5049`
+2. `WORKFORCE_URL`
+3. The legacy `WORKFORCE_SERVER_URL`
+4. `http://127.0.0.1:5049`
+
+If a selected remote endpoint is unavailable, report a connection error. The
+server processes commands under its OS account, and endpoint reachability grants
+access to execute commands in any workspace.
 
 ## Server and workspace commands
 
@@ -39,11 +52,11 @@ in this order.
 | --- | --- |
 | `workforce server up [--foreground]` | Start the local server in the background by default. `server start` is an alias. |
 | `workforce server down` | Request shutdown of the selected server. `server stop` is an alias. |
-| `workforce status [<workspace>]` | Show the server URL and workspace status. With no resolved target, list loaded workspaces. |
-| `workforce server ps [<workspace>]` | Show queued and running nodes, including their workspace and run IDs. With no explicit target, show all loaded workspaces. |
+| `workforce status [<workspace>]` | Show the server URL and workspace status, including broken workfile links. With no resolved target, list loaded workspaces. |
+| `workforce server ps [<workspace>]` | Show queued and running nodes by workspace and node ID. With no explicit target, show all loaded workspaces. |
 | `workforce server top [<workspace>] [-n <seconds>]` | Refresh the same view as `server ps` at the given interval. |
 | `workforce space ps [<workspace>]` | Show queued and running nodes for the resolved workspace. |
-| `workforce space load <workfile> [--name <name>] [--autounload]` | Load a workfile and print its workspace ID. The optional name must be unique on that server. |
+| `workforce space load <workfile> [--name <id>] [--autounload]` | Register a linked workfile and print its workspace ID. An explicit ID must be unique on that server. `--autounload` requests cleanup after execution. |
 | `workforce space load -r <list-file>` | Load the workfiles listed in the file. Resolve relative entries from the directory containing the list. |
 | `workforce space unload <workspace>` | Unload the workspace. Reject the request while it has active runs. |
 | `workforce space new <name-or-path>` | Create an empty workspace. For a path, create the workfile and load it. `workforce new` is an alias. |
@@ -54,78 +67,129 @@ They connect to the selected server without starting it, creating files, or
 registering workspaces. If the server is unavailable or an explicitly selected
 workspace is unloaded, report the error on stderr and exit nonzero.
 
+The architecture leaves details of `--autounload` open, including how to handle
+failed executions and workspaces with other active requests or subscribers.
+
 ## Run selection
 
 ```text
-workforce space run [<workspace>] [--wrapper <command>]
+workforce space run [<workspace>] [--wrapper <template>]
 workforce space run [<workspace>] --nodes <node-id>...
 workforce space run [<workspace>] --group <group-id>
 workforce space run [<workspace>] --from <node-id>... --until <node-id>...
-workforce space run [<workspace>] --retry <run-id>
 ```
 
-Use `--wrapper` with any selection to override the workspace wrapper for that run.
-The selection forms are mutually exclusive, with `--from` and `--until` forming
-one selection that accepts either or both flags. Each node list must contain at
-least one ID.
+These selectors also apply to direct invocations and bare workspace IDs. The
+selection forms are mutually exclusive, with `--from` and `--until` forming one
+selection that accepts either or both flags. Each node list must contain at least
+one ID.
 
 | Selection | Nodes included |
 | --- | --- |
-| No selector | The full graph. Start at nodes with no incoming blocking edges. |
+| No selector | The full graph. |
 | `--nodes` | Exactly the listed nodes. |
 | `--group` | Exactly the group's member nodes. |
 | `--from` | The named starts and every node reachable downstream. |
 | `--until` | The named ends and every node reachable upstream. |
 | `--from` and `--until` | The intersection of the downstream set from `--from` and the upstream set from `--until`. Each set includes its named endpoints. |
-| `--retry` | Nodes recorded as failed in the specified run of this workspace. |
 
 Reachability follows directed edges of either type. For `A → B → C`, `--nodes B`
 includes only `B`, `--from B` includes `B` and `C`, and `--until B` includes `A`
 and `B`. `--from A --until B` includes `A` and `B`. `--from C --until A` is invalid.
 
-The CLI client validates selectors against the workspace graph before submitting
-a run. Missing arguments, conflicting selectors, unknown IDs, empty selections,
-and incompatible boundaries produce a diagnostic on stderr and a nonzero exit.
-With both boundary flags, every specified start and end must participate in at
-least one start-to-end path. A node can be both a start and an end, which permits
-a one-node selection. Errors identify the offending flag or ID.
+The CLI validates selector syntax before submitting the request. The server
+resolves and validates the selection against the authoritative graph in its
+mutation queue. Missing arguments, conflicting selectors, unknown IDs, empty
+selections, and incompatible boundaries produce a diagnostic on stderr and a
+nonzero exit. With both boundary flags, every specified start and end must
+participate in at least one start-to-end path. A node can be both a start and an
+end, which permits a one-node selection. Errors identify the offending flag or
+ID when applicable.
 
-The scheduler uses the induced subgraph. A node waits only for its incoming
-blocking edges inside the selection. Incoming blocking edges from outside the
-selection do not prevent it from running. Non-blocking edges can trigger nodes
-inside the selection without adding a prerequisite. Readiness and trigger events
-stay within the selected subgraph and are scoped to the run ID.
+Each selection enables the edges of its induced subgraph. Overlapping selections
+share enrolled nodes and can propagate completion along the enabled edges. For
+`A → B → C`, concurrent selections `--nodes A B` and `--nodes B C` share `B`.
+Its completion can advance `C`, and each caller receives a result for its own
+selection.
 
-Executable `.wf` files using `#!/usr/bin/env workforce` use the same run path.
-Workfile arguments can follow `--` to keep them distinct from run flags.
+The server chooses starting nodes based on their current states. In an entirely
+idle selection, nodes with zero in-degree start first, counting both edge
+types. The server rejects a selection consisting only of an idle closed cycle.
+Include a usable entry point to start a cycle. To retry a failed node, submit a
+new request that includes it. For example, `--nodes B` retries `B` in isolation,
+while `--from B` includes the descendants that can also be re-enrolled.
+
+## Parameters, wrappers, and output workfiles
+
+Pass workflow parameters as exported environment variables, including inline
+assignments before the command. The CLI forwards names matching
+`[A-Z][A-Z0-9_]*` and preserves their values. The server passes them as subprocess
+environment entries throughout the wrapper chain.
+
+Use `--wrapper '<template>'` with any selection to add an outer wrapper. The
+server inserts the node command into the graph wrapper, then inserts the result
+in place of `{}` in the requested outer template. It captures the effective
+wrapper and environment when a node is first enrolled. A concurrent request that
+joins that node shares the captured settings.
+
+An executable workfile with the `#!/usr/bin/env workforce` shebang uses the
+detached entry point when invoked as `./workfile.wf`. Direct execution accepts
+`-o <path>`. The CLI sends the output path as a request field, and the server
+exposes it to the wrapper chain as `OUTPUT`. Once the
+selection reaches a terminal state, the server atomically writes an executable
+YAML snapshot with the graph and each node's latest status, exit code, stdout,
+and stderr. Failed executions can produce a snapshot. The destination must
+resolve to a different file from the source, including through symlinks. The
+CLI resolves relative source and output paths from its invocation directory.
+Those paths must be usable on the server's filesystem. With no `-o`, execution
+results stay in memory until the detached workspace is released.
 
 ```sh
-./species_correlation.wf -- -i results/species.tsv -o results/species_correlation
+DATA=results/species.tsv OUT=results/species_correlation.tsv \
+  ./species_correlation.wf -o results/species_correlation_out.wf
 ```
+
+Here `OUT` is a parameter the workflow can use for its TSV output. `OUTPUT` is
+the server's destination for the executable workfile snapshot.
 
 ## Run lifetime and cancellation
 
-`run` prints a run ID when accepted and waits for the result. It exits zero on
-success and nonzero on workflow failure, cancellation, or a client error. The
-server records each node's stdout, stderr, and exit code against its run and
-node IDs so concurrent runs can be inspected separately.
+Run commands block while subscribed to the selected node IDs in the workspace
+output queue. With no selector, the subscription covers the full graph. The
+server associates the subscription with the request before dispatch and sends
+each matching subscriber a copy of each completed node's output event. The CLI
+reports the node ID and exit code and routes stdout and stderr to their
+corresponding streams. The workspace stores the latest result by node ID.
+
+The CLI waits for the server's terminal result for its selection, including any
+requested output write. It exits zero when all selected nodes succeeded or were
+already successful and stayed successful. It exits nonzero for an unsuccessful
+selection, including node failures, stopped or skipped nodes, and blocked nodes
+with no remaining way to progress. Request rejection and output-write errors
+also produce a nonzero exit. The server sets `WORKFORCE_URL` for subprocesses
+so nested workfiles connect to the same endpoint. When a node command directly
+invokes a child workfile, the child CLI's exit code becomes that node's result.
+
+If the subscription disconnects before the terminal result, the CLI reports
+that it could not confirm the result and exits nonzero. Execution continues on
+the server. Later inspection commands can fetch a linked workspace's latest
+state, and a detached execution can still write its requested output workfile.
 
 ```text
-workforce space stop [<workspace>] [--run-id <run-id>]
-workforce space stop [<workspace>] [--run-id <run-id>] --nodes <node-id>...
-workforce space stop [<workspace>] [--run-id <run-id>] --group <group-id>
+workforce space stop [<workspace>]
+workforce space stop [<workspace>] --nodes <node-id>...
+workforce space stop [<workspace>] --group <group-id>
 ```
 
-Without a node or group filter, `stop` cancels the selected run. With a filter,
-it targets only matching queued or running nodes within that run. When multiple
-runs are active in the workspace, require `--run-id`.
+Without a node or group filter, `stop` kills all running subprocesses in the
+workspace. With a filter, it kills the matching running subprocesses. `--node`
+is an alias for `--nodes`. Stopping a shared node affects every selection
+waiting on that execution.
 
-When `run` registers a workfile for temporary use, release the registration
-after its last active run reaches a terminal state, including failure or
-cancellation. A run reusing an existing persistent registration leaves it loaded.
-`space load --autounload` explicitly marks a registration for the same cleanup
-after it has been used by a run. Cleanup is based on server-side run state even
-if the CLI disconnects.
+The server releases a detached workspace after execution and output finalization,
+including when its caller disconnects. A linked workspace remains available for
+later commands until it is unloaded, eligible for `--autounload`, or the server
+shuts down.
 
 ## Graph editing
 
@@ -136,14 +200,14 @@ if the CLI disconnects.
 | `workforce node add <workspace> <command> [--id <id>] [-x <x>] [-y <y>] [--after <node-id>]` | Add a node and print its ID. A supplied ID must be unique. `--after` adds a blocking edge from the referenced node and defaults to positioning the new node 100 units to its right. |
 | `workforce node edit status <workspace> <id> <status>` | Set the node status. |
 | `workforce node edit command <workspace> <id> <command>` | Replace the command and clear its displayed execution log. |
-| `workforce node edit name <workspace> <id> <name>` | Change the node's display name. |
+| `workforce node edit name <workspace> <id> <name>` | Rename the node. Whether this changes the node ID or a separate name is open. |
 | `workforce node ls <workspace>` | List nodes and IDs. |
-| `workforce node status <workspace> --id <id> [--run-id <run-id>]` | Show the node's status and execution logs. |
-| `workforce node clear <workspace> [<id>...]` | Clear statuses and logs for the listed nodes, or all nodes when no IDs are supplied. |
+| `workforce node status <workspace> --id <id>` | Show the node's current status, PID when running, and latest captured result. |
+| `workforce node clear <workspace> [<id>...]` | Clear captured output for the listed nodes, or all nodes when no IDs are supplied. |
 | `workforce node rm <workspace> <id>...` | Delete the specified nodes and their incident edges and group memberships. |
 | `workforce node open <workspace> --id <id>` | Resolve `.wf` references in the node command and open them using the same behavior as `workforce open`. |
-| `workforce edge add <workspace> <source-id> <target-id> [--blocking OR --nonblocking]` | Add an edge. The default is blocking. |
-| `workforce edge edit type <workspace> <id> (--blocking OR --nonblocking)` | Change the edge type. |
+| `workforce edge add <workspace> <source-id> <target-id> [--blocking \| --nonblocking]` | Add an edge. The default is blocking. |
+| `workforce edge edit type <workspace> <id> (--blocking \| --nonblocking)` | Change the edge type. |
 | `workforce edge ls <workspace>` | List edges and IDs. |
 | `workforce edge rm <workspace> <id>...` | Delete the specified edges. |
 | `workforce group add <workspace> <node-id>...` | Create a group from the specified nodes and print its ID. Its subgraph includes edges between group members. |
