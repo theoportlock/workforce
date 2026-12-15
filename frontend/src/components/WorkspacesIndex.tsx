@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 
 type Workspace = {
   workspace_id: string;
+  url: string;
   workfile_path: string;
   client_count: number;
   clients: Record<string, number>;
@@ -18,7 +19,7 @@ type WorkspacesResponse = {
 };
 
 interface WorkspacesIndexProps {
-  onSelectWorkspace: (id: string) => void;
+  onSelectWorkspace: (url: string) => void;
   fetchWorkspaces: () => Promise<WorkspacesResponse>;
 }
 
@@ -71,7 +72,7 @@ export function WorkspacesIndex({ onSelectWorkspace, fetchWorkspaces }: Workspac
           {data?.workspaces.map((ws) => (
             <div 
               key={ws.workspace_id}
-              onClick={() => onSelectWorkspace(ws.workspace_id)}
+              onClick={() => onSelectWorkspace(ws.url)}
               style={{
                 background: '#1e293b',
                 padding: '16px',

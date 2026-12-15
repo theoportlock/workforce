@@ -5,13 +5,9 @@ import networkx as nx
 
 log = logging.getLogger(__name__)
 
-# Import edit module for graph loading
-from workforce import edit
-
-
 def _get_graph_data(ctx) -> dict:
     """Load and serialize current graph state for a workspace."""
-    G = edit.load_graph(ctx.workfile_path)
+    G = ctx.snapshot()
     data = nx.node_link_data(G, edges="links")
 
     heavyweight_attrs = {"log", "stdout", "stderr", "pid", "command", "error_code"}
@@ -21,6 +17,7 @@ def _get_graph_data(ctx) -> dict:
 
     data["graph"] = G.graph
     data["graph"].setdefault("wrapper", "{}")
+    data["link_status"] = ctx.link_status()
     return data
 
 
@@ -34,42 +31,37 @@ def register_socket_handlers(socketio):
 
     @socketio.on("join_room")
     def on_join_room(data):
-        """Handle client joining a workspace room."""
+        from workforce.server import get_context
+
         room = data.get("room")
-        if room:
+        if not isinstance(room, str) or not room.startswith("ws:"):
+            return False
+        ctx = get_context(room[3:])
+        if ctx is None:
+            return False
+        with ctx.state_lock:
+            if ctx.closing:
+                return False
             join_room(room)
-            log.info(f"[SocketIO] Client {request.sid} joined room {room}")
-
-            # Extract workspace_id from room name (format: "ws:{workspace_id}")
-            if room.startswith("ws:"):
-                workspace_id = room[3:]
-                from workforce.server import get_context
-
-                ctx = get_context(workspace_id)
-                if ctx:
-                    try:
-                        graph_data = _get_graph_data(ctx)
-                        emit("initial_state", graph_data)
-                        log.info(
-                            f"[SocketIO] Sent initial_state to {request.sid} for workspace {workspace_id}"
-                        )
-                    except Exception:
-                        log.exception(
-                            f"[SocketIO] Failed to send initial_state to {request.sid}"
-                        )
-                else:
-                    log.warning(
-                        f"[SocketIO] No context found for workspace {workspace_id}"
-                    )
-        else:
-            log.warning(
-                f"[SocketIO] Client {request.sid} tried to join room without room name"
-            )
+            ctx.subscribers.add(request.sid)
+            emit("initial_state", _get_graph_data(ctx))
+        return True
 
     @socketio.on("disconnect")
-    def on_disconnect():
-        """Handle client disconnection. Context cleanup is done via REST."""
-        log.info(f"[SocketIO] Client disconnected: {request.sid}")
+    def on_disconnect(reason=None):
+        from workforce.server.routes import disconnect_runner
+        from workforce.server.workspaces import contexts, maybe_autounload
+
+        for ctx in contexts():
+            with ctx.state_lock:
+                ctx.subscribers.discard(request.sid)
+                runners = [
+                    run_id for run_id, client in ctx.runner_clients.items()
+                    if client["socketio_sid"] == request.sid
+                ]
+                for run_id in runners:
+                    disconnect_runner(ctx, run_id)
+                maybe_autounload(ctx)
 
 
 def register_event_handlers(ctx):

@@ -2,114 +2,75 @@
 Usage
 =====
 
-Workforce stores commands and their connections in a GraphML workfile. A server
-hosts one or more loaded workfiles as worksessions; the web editor and CLI are
-equivalent ways to operate on them. The default server URL is ``127.0.0.1:5049``
-and can be changed with ``WORKFORCE_URL``. Set ``WORKFORCE_WORKSESSION`` to
-choose the default workfile or worksession.
+Workforce stores workflow graphs in GraphML workfiles. The browser editor and
+CLI share the server's workspace registry. Run ``workforce`` to see the commands.
 
 Starting and loading work
 -------------------------
 
-``workforce`` starts (or connects to) the server, loads the default
-``Workfile``, and launches the web application. Use ``workforce start`` to
-start the server in the background, or ``workforce start --foreground`` to run
-it in the foreground. ``workforce stop`` sends a shutdown request.
-
-Load a workfile with ``workforce load Workfile``. Other forms include
-``workforce load -r workfiles.txt`` for a recursive load list,
-``workforce load Workfile --autounload`` to unload when signalled by a run, and
-``workforce load Workfile -name test_work`` to name a new worksession.
-``workforce edit Workfile`` loads a workfile into the server, while
-``workforce unload <worksession>`` removes a loaded worksession.
-
-Inspect work with:
-
 .. code-block:: bash
 
-   workforce ls
-   workforce ls <worksession>
-   workforce ls nodes <worksession>
-   workforce ls edges <worksession>
-   workforce ls nodes --id filtering_of_data <worksession>
-   workforce ls groups <worksession>
-   workforce ls wrapper <worksession>
+   workforce server up
+   workforce space load ./Workfile --name analysis
+   workforce open analysis
+   workforce status analysis
 
-Running workflows
------------------
+``workforce open`` can start a local server and load the workfile for you. When no
+workspace resolves, it opens the server index. Use ``workforce server up
+--foreground`` to keep the server attached to the terminal and ``workforce
+server down`` to request shutdown. ``server start`` and ``server stop`` are
+aliases.
 
-Run a worksession with either ``workforce run <worksession>`` or the shorthand
-``workforce <worksession>``. A run may select nodes, use a wrapper, or target a
-group:
+Workspace arguments accept a workfile path, an ID printed by ``space load``, or
+a workspace URL. Paths resolve from the invocation directory on the selected
+server's filesystem. The server canonicalizes each linked path. A linked
+workspace gets that canonical path as its ID unless you supply ``--name``.
 
-.. code-block:: bash
+The default endpoint is ``http://127.0.0.1:5049``. Select another endpoint
+with ``--server-url``, ``WORKFORCE_URL``, or its legacy alias
+``WORKFORCE_SERVER_URL``, in that order. A workspace URL selects its own
+endpoint. Commands with an optional workspace use ``WORKFORCE_WORKSPACE``,
+``WORKFORCE_WORKSESSION``, then an existing ``./Workfile``.
 
-   workforce run <worksession> --nodes node1
-   workforce run <worksession> --group <groupid>
-   workforce run <worksession> --wrapper 'docker run image bash -c "{}"'
-
-If a subset is supplied, Workforce runs its induced subgraph. Otherwise,
-selected nodes are the starting nodes. If there is no selection, failed nodes
-are selected; if none have failed, nodes with in-degree zero are started. Only
-nodes and edges inside the active run subgraph participate in scheduling.
-
-The wrapper substitutes ``{}`` with the node command. When no placeholder is
-present, the wrapper is concatenated with the command.
-
-Editing from the CLI
+Workspace management
 --------------------
 
-All web-editor operations are available on the CLI. The principal commands are:
+.. code-block:: bash
+
+   workforce space load -r workfiles.txt
+   workforce space new ./draft.graphml
+   workforce space save ./draft.graphml ./saved.graphml
+   workforce space unload ./saved.graphml
+   workforce server ps
+   workforce server top -n 2
+   workforce space ps analysis
+
+A load list contains one workfile path per line. Relative paths are relative
+to the list file. Blank lines and comment lines beginning with ``#`` are ignored.
+``space load --autounload`` releases the workspace after execution once all
+runs and connected clients have finished. ``space unload`` rejects active runs.
+
+``space new`` also accepts an ID for an unlinked workspace. ``space save``
+writes and relinks an existing workspace while preserving its ID. Use it to
+repair a broken workfile link. ``new`` and ``save`` are top-level aliases.
+The inspection commands connect to the selected server without starting it.
+
+Running and editing workflows
+-----------------------------
 
 .. code-block:: bash
 
-   workforce new <workfile>
-   workforce save <worksession> <workfile>
-   workforce node add <worksession> <cmd> -x 100 -y 200
-   workforce node add <worksession> <cmd> --id filtering_of_data --after quality_check -x +100
-   workforce edge add <worksession> <source> <target> --blocking
-   workforce edge edit type <worksession> <edgeid> --nonblocking
-   workforce group add <worksession> <nodeIDs>
-   workforce wrapper edit <worksession> 'docker run image bash -c "{}"'
-   workforce node edit status <worksession> <id> run
-   workforce node edit command <worksession> <id> 'echo test'
-   workforce node edit name <worksession> <id> new_name
-   workforce node cp <worksession> <group-or-node-ids> <worksession>
-   workforce ps
-   workforce top <worksession> -n 2
+   workforce space run ./Workfile
+   workforce run analysis --nodes node1 node2
+   workforce analysis
 
-Edges are blocking by default. Use ``--nonblocking`` when adding or editing an
-edge to create a non-blocking edge.
+``run`` aliases ``space run``. The bare shorthand accepts an already registered
+ID. Use ``--nodes`` for an induced subgraph and ``--wrapper`` for a legacy
+wrapper override. In this release, browser runs launch the legacy runner on
+the server and CLI runs launch it on the invoking machine.
 
-Web editor
-----------
-
-Each worksession page is a React Flow node-and-edge editor. Double-click an
-empty part of the canvas to add a node and double-click a node to edit its
-command. Drag from a node's right handle to another node's left handle to add a
-blocking edge. Shift-right-drag adds a non-blocking edge; an edge's type can
-also be changed by double-clicking or right-clicking it.
-
-Keyboard shortcuts include:
-
-* ``r`` — run the selected nodes, or the default starting nodes when none are selected.
-* ``d`` — delete the selected nodes.
-* ``w`` — edit the command wrapper.
-* ``e`` — edit the selected node.
-* ``c`` — clear.
-* ``o`` — find ``.wf`` paths in the selected node command and open them as workfiles.
-
-Execution and loops
--------------------
-
-When a node is run, Workforce captures its PID, exit code, stdout, and stderr
-as node attributes. On success it changes the node status to ``ran`` and marks
-its outgoing active-subgraph edges ``ready``. A target runs when all of its
-incoming blocking edges are ready; the consumed ready flags are then cleared.
-Non-blocking edges do not add a prerequisite, so they can trigger a target
-without waiting for other non-blocking inputs.
-
-Workflows may contain loops. A loop can deliberately re-trigger nodes,
-particularly through non-blocking edges. Make the loop's stopping condition part
-of the commands or graph design; Workforce does not require the workfile to be
-a DAG.
+Use ``open`` in place of the former ``web`` command. Edit nodes and edges in the
+browser editor. Double-click the canvas to add a node, double-click a node to
+edit its command, and drag between handles to connect nodes. YAML workfiles,
+direct workfile execution, and graph-editing CLI commands are planned for
+later milestones.

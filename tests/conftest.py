@@ -5,9 +5,28 @@ import uuid
 import os
 import tempfile
 import queue
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 from unittest.mock import MagicMock
 from workforce.server.context import ServerContext
 from workforce.server import sockets
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_runtime(tmp_path_factory):
+    """Keep test PID, event log, and cache files out of the user's runtime."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        runtime = tmp_path_factory.mktemp("workforce-runtime")
+        monkeypatch.setenv("WORKFORCE_RUNTIME_DIR", str(runtime))
+        yield
+        pid_file = runtime / "server.pid"
+        if pid_file.exists():
+            endpoint = pid_file.read_text().splitlines()[0]
+            try:
+                with urlopen(Request(f"http://{endpoint}/server/shutdown", method="POST"), timeout=2):
+                    pass
+            except (URLError, OSError):
+                pass
 
 
 @pytest.fixture

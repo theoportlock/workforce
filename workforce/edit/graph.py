@@ -6,13 +6,15 @@ import uuid
 
 log = logging.getLogger(__name__)
 
-def load_graph(path: str) -> nx.DiGraph:
+def load_graph(path: str | nx.DiGraph) -> nx.DiGraph:
     """Load graph from file.
     
     Note: Concurrency safety is provided by the server's single-threaded queue worker
     (see workforce/server/queue.py), which serializes all graph mutations. Direct file
     access is safe because the singleton server architecture prevents concurrent writes.
     """
+    if isinstance(path, nx.DiGraph):
+        return path
     if not os.path.exists(path):
         # Create new empty graph
         G = nx.DiGraph()
@@ -23,18 +25,28 @@ def load_graph(path: str) -> nx.DiGraph:
     G = nx.read_graphml(path)
     return nx.DiGraph(G)
 
-def save_graph(G: nx.DiGraph, path: str):
+def save_graph(G: nx.DiGraph, path: str | nx.DiGraph, *, overwrite=True):
     """Save graph to file atomically.
     
     Uses temporary file + os.replace for atomic write, which handles crash safety.
     Concurrency safety is provided by the server's single-threaded queue worker.
     """
-    dirpath = os.path.dirname(path) if os.path.dirname(path) else '.'
+    if isinstance(path, nx.DiGraph):
+        # The workspace worker persists graph mutations after applying them.
+        return
+    dirpath = os.path.dirname(path) or "."
     with tempfile.NamedTemporaryFile(dir=dirpath, delete=False, mode='wb') as tmp:
         tmppath = tmp.name
         # Close the file handle so it can be written to on Windows
-    nx.write_graphml(G, tmppath)
-    os.replace(tmppath, path)
+    try:
+        nx.write_graphml(G, tmppath)
+        if overwrite:
+            os.replace(tmppath, path)
+        else:
+            os.link(tmppath, path)
+    finally:
+        if os.path.exists(tmppath):
+            os.unlink(tmppath)
 
 def add_node_to_graph(path, label, x=0.0, y=0.0, status="", command=None):
     G = load_graph(path)

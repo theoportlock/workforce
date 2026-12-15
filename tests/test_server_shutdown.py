@@ -55,9 +55,7 @@ def test_duplicate_server_prevention():
 
 def test_singleton_explicit_port():
     """Test singleton behavior with explicit port specification."""
-    import subprocess
     import sys
-    import os
     
     # Kill any existing servers
     pid_info = utils.get_running_server()
@@ -77,7 +75,7 @@ def test_singleton_explicit_port():
     assert first_port == 5050, f"Expected port 5050, got {first_port}"
     
     # Verify it's accessible
-    resp = requests.get(f"http://127.0.0.1:5050/workspaces", timeout=2)
+    resp = requests.get("http://127.0.0.1:5050/workspaces", timeout=2)
     assert resp.status_code == 200
     
     # (b) Attempt to start second server on same port - should detect and return early
@@ -112,10 +110,10 @@ def test_server_add_registers_workspace(tmp_path):
     assert "path" in registration, "Missing path in registration"
     
     workspace_id = registration["workspace_id"]
-    assert workspace_id.startswith("ws_"), f"Invalid workspace_id format: {workspace_id}"
+    assert workspace_id == str(workfile_path.resolve())
     
     # Verify the workspace URL is correct
-    assert registration["url"].endswith(f"/workspace/{workspace_id}"), f"URL mismatch: {registration['url']}"
+    assert utils.parse_workspace_url(registration["url"]) == (server_url, workspace_id)
     
     # Verify workspace is listed in /workspaces
     resp = requests.get(f"{server_url}/workspaces")
@@ -176,17 +174,11 @@ def test_server_rm_removes_workspace(tmp_path):
 
 
 def test_server_rm_nonexistent_workspace():
-    """Test that removing a non-existent workspace doesn't cause errors."""
-    # Resolve server
     server_url = utils.resolve_server()
-    
-    # Try to remove a non-existent workspace
-    # Should not raise, server should handle gracefully
-    fake_ws_id = "ws_nonexistent123456"
-    result = utils.remove_workspace(server_url, fake_ws_id)
-    
-    # Server should return success even for non-existent workspace
-    assert result.get("status") == "removed" or "workspace_id" in result, f"Unexpected response: {result}"
+    segment = utils.workspace_url_segment("unloaded workspace")
+    response = requests.delete(f"{server_url}/workspace/{segment}", timeout=3)
+    assert response.status_code == 404
+    assert response.json()["error"] == "Workspace not found"
 
 
 def test_server_add_multiple_workspaces(tmp_path):

@@ -1,555 +1,425 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-
-"""
-workforce — unified CLI entrypoint.
-All GUI/RUN/EDIT/SERVER operations work with a single server instance
-with explicit host/port configuration and workspace routing by hashed file path.
-"""
+"""Workforce command-line interface."""
 
 import argparse
-import json
+import ipaddress
+import math
+import os
 import subprocess
 import sys
-import threading
-import webbrowser
+import time
+from urllib.parse import urlsplit
+
+import requests
 
 from workforce import __version__, utils
-from workforce.edit import (
-    cmd_add_edge,
-    cmd_add_node,
-    cmd_edit_status,
-    cmd_edit_wrapper,
-    cmd_remove_edge,
-    cmd_remove_node,
-)
-from workforce.server import (
-    cmd_list as server_cmd_list,
-)
-from workforce.server import (
-    cmd_start as server_cmd_start,
-)
-from workforce.server import (
-    cmd_stop as server_cmd_stop,
-)
-from workforce.utils import (
-    compute_workspace_id,
-    default_workfile,
-    ensure_workfile,
-    register_workspace,
-)
 
-# -----------------------------------------------------------------------------
+DEFAULT_SERVER = "http://127.0.0.1:5049"
+COMMANDS = {"open", "status", "server", "space", "run", "new", "save"}
+RETIRED_COMMANDS = {"web": "open", "edit": "the browser editor"}
 
 
-def _launch_browser_async(url: str) -> None:
-    """
-    Launch browser asynchronously in a detached subprocess.
-    
-    Returns immediately without waiting for browser to open.
-    Gracefully handles errors without printing to terminal.
-    """
-    def _open_browser():
-        try:
-            # On Windows, detach subprocess from parent console
-            creation_flags = 0
-            if sys.platform == "win32":
-                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
-            
-            # Use subprocess instead of webbrowser.open() to avoid blocking
-            subprocess.Popen(
-                [sys.executable, "-c", f"import webbrowser; webbrowser.open('{url}')"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=creation_flags,
+class UsageError(Exception):
+    pass
+
+
+class ClientError(Exception):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+class EndpointUnavailable(ClientError):
+    pass
+
+
+def _origin(url):
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.path not in ("", "/")
+            or parts.query
+            or parts.fragment
+            or any(character.isspace() for character in url)
+        ):
+            raise ValueError
+        if parts.port == 0:
+            raise ValueError
+        host = parts.hostname.lower()
+        address = f"[{host}]" if ":" in host else host
+        default_port = 443 if parts.scheme == "https" else 80
+        port = f":{parts.port}" if parts.port not in (None, default_port) else ""
+        return f"{parts.scheme}://{address}{port}"
+    except ValueError as error:
+        raise UsageError(f"Invalid server URL: {url}") from error
+
+
+def _local_bind(url):
+    parts = urlsplit(url)
+    if parts.scheme != "http":
+        return None
+    if parts.hostname == "localhost":
+        return "127.0.0.1", parts.port or 80
+    try:
+        if ipaddress.ip_address(parts.hostname).is_loopback:
+            return parts.hostname, parts.port or 80
+    except ValueError:
+        pass
+    return None
+
+
+def _default_workspace():
+    return os.environ.get("WORKFORCE_WORKSPACE") or os.environ.get("WORKFORCE_WORKSESSION") or utils.default_workfile()
+
+
+def _path_like(value):
+    return (
+        value in ("Workfile", ".", "..")
+        or value.lower().endswith((".wf", ".graphml", ".yaml", ".yml"))
+        or "/" in value
+        or "\\" in value
+        or os.path.isfile(value)
+    )
+
+
+class WorkspaceClient:
+    def __init__(self, explicit_server=None, target=None):
+        self.target = target
+        self.exact_id = None
+        if target and "://" in target:
+            parsed = utils.parse_workspace_url(target)
+            if parsed is None:
+                raise UsageError(f"Invalid workspace URL: {target}")
+            endpoint, self.exact_id = parsed
+            self.origin = _origin(endpoint)
+            if explicit_server and _origin(explicit_server) != self.origin:
+                raise UsageError("Workspace URL conflicts with --server-url")
+        else:
+            self.origin = _origin(
+                explicit_server
+                or os.environ.get("WORKFORCE_URL")
+                or os.environ.get("WORKFORCE_SERVER_URL")
+                or DEFAULT_SERVER
             )
-        except Exception:
-            # Silently ignore any errors; user has URL printed to terminal
-            pass
-    
-    # Launch in background thread to avoid any blocking
-    thread = threading.Thread(target=_open_browser, daemon=True)
-    thread.start()
 
-
-def print_version():
-    """Print version information."""
-    print(f"Workforce version {__version__}")
-    print(f"Python {sys.version}")
-
-
-def _maybe_rewrite_bare_target_to_run(
-    argv: list[str], known_commands: set[str]
-) -> list[str]:
-    """Treat a bare first positional argument as a `run` target."""
-    if len(argv) <= 1:
-        return argv
-    first_arg = argv[1]
-    if first_arg.startswith("-"):
-        return argv
-    if first_arg in known_commands:
-        return argv
-    return [argv[0], "run", *argv[1:]]
-
-
-def main():
-    # If running as frozen executable, wrap everything in error handling
-    is_frozen = getattr(sys, "frozen", False)
-
-    if is_frozen:
+    def request(self, method, path, **kwargs):
         try:
-            _main_impl()
-        except Exception as e:
-            # Avoid hard tkinter dependency in the global CLI path.
-            print(f"Workforce failed to start: {e}", file=sys.stderr)
-            sys.exit(1)
+            response = requests.request(method, self.origin + path, timeout=(3, 10), **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            raise EndpointUnavailable(f"Cannot connect to Workforce server at {self.origin}: {error}") from error
+        except requests.RequestException as error:
+            raise ClientError(f"Request to {self.origin} failed: {error}") from error
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise ClientError(
+                f"Unexpected response from {self.origin} (HTTP {response.status_code})",
+                response.status_code,
+            ) from error
+        if not isinstance(data, dict):
+            raise ClientError(f"Unexpected response from {self.origin}")
+        if not response.ok:
+            raise ClientError(data.get("error") or f"Request failed (HTTP {response.status_code})", response.status_code)
+        return data
+
+    def list(self, *, processes=False, target=False):
+        params = {"processes": "1"} if processes else {}
+        if target:
+            if self.exact_id is not None:
+                params["id"] = self.exact_id
+            elif self.target:
+                params.update(id=self.target, path=os.path.abspath(self.target))
+        result = self.request("GET", "/workspaces", params=params)
+        if not isinstance(result.get("workspaces"), list):
+            raise ClientError(f"Unexpected workspace list from {self.origin}")
+        return result["workspaces"]
+
+    def ensure_local_if_needed(self):
+        try:
+            self.list()
+        except EndpointUnavailable:
+            bind = _local_bind(self.origin)
+            if bind is None:
+                raise
+            from workforce.server import start_server
+
+            start_server(host=bind[0], port=bind[1])
+            self.list()
+
+    def resolve(self, *, load=False, optional=False):
+        if self.target is None:
+            if optional:
+                return None
+            raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+        try:
+            matches = self.list(target=True)
+            if matches:
+                return matches[0]
+        except ClientError as error:
+            if error.status != 404:
+                raise
+        if load and self.exact_id is None:
+            try:
+                return self.request("POST", "/workspace/register", json={
+                    "path": os.path.abspath(self.target),
+                    "reuse": True,
+                })
+            except ClientError as error:
+                if error.status != 404:
+                    raise
+        if optional:
+            return None
+        raise ClientError(f"Workspace is not loaded: {self.target}", 404)
+
+    def workspace_request(self, method, workspace, suffix="", **kwargs):
+        path = urlsplit(workspace["url"]).path
+        return self.request(method, f"{path}{suffix}", **kwargs)
+
+    def workspace_url(self, workspace):
+        return self.origin + urlsplit(workspace["url"]).path
+
+
+def _launch_browser(url):
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "webbrowser", "-t", url],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=sys.platform != "win32",
+        )
+    except OSError:
+        pass  # The command also prints the URL for manual navigation.
+
+
+def _open(args):
+    client = WorkspaceClient(args.server_url, args.workspace or _default_workspace())
+    client.ensure_local_if_needed()
+    workspace = client.resolve(load=True, optional=args.workspace is None)
+    url = client.workspace_url(workspace) if workspace else client.origin + "/"
+    print(url)
+    _launch_browser(url)
+
+
+def _run(args):
+    target = args.workspace or _default_workspace()
+    client = WorkspaceClient(args.server_url, target)
+    if args.operation == "bare":
+        if "://" in target or _path_like(target):
+            raise UsageError("Use 'workforce space run <workspace>' for a linked workfile or workspace URL")
+        client.exact_id = target
+    if target is None:
+        raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+    if args.operation != "bare":
+        client.ensure_local_if_needed()
+    try:
+        workspace = client.resolve(load=args.operation != "bare")
+    except ClientError as error:
+        if error.status == 404 and args.operation == "bare":
+            raise UsageError(f"Unknown command or workspace ID: {target}") from error
+        raise
+    from workforce.run.client import Runner
+
+    runner = Runner(
+        client.workspace_url(workspace),
+        workspace_id=workspace["workspace_id"],
+        workfile_path=workspace["workfile_path"],
+        wrapper=args.wrapper,
+    )
+    runner.start(initial_nodes=args.nodes)
+
+
+def _up(args):
+    client = WorkspaceClient(args.server_url)
+    bind = _local_bind(client.origin)
+    if bind is None:
+        raise UsageError("'server up' requires a local HTTP endpoint")
+    from workforce.server import start_server
+
+    start_server(background=not args.foreground, host=bind[0], port=bind[1])
+    if not args.foreground:
+        client.list()
+
+
+def _down(args):
+    client = WorkspaceClient(args.server_url)
+    client.request("POST", "/server/shutdown")
+    print(f"Shutdown requested for {client.origin}")
+
+
+def _status(args):
+    client = WorkspaceClient(args.server_url, args.workspace or _default_workspace())
+    workspace = client.resolve(optional=args.workspace is None)
+    workspaces = [workspace] if workspace else client.list()
+    print(client.origin)
+    print("WORKSPACE\tLINK\tWORKFILE")
+    for entry in sorted(workspaces, key=lambda item: item["workspace_id"]):
+        print(f'{entry["workspace_id"]}\t{entry["link_status"]}\t{entry["workfile_path"] or "-"}')
+
+
+def _ps(args):
+    target = args.workspace
+    if args.operation == "space_ps":
+        target = target or _default_workspace()
+        if target is None:
+            raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+    client = WorkspaceClient(args.server_url, target)
+    while True:
+        entries = client.list(processes=True, target=target is not None)
+        if target is not None and not entries:
+            raise ClientError(f"Workspace is not loaded: {target}", 404)
+        if args.operation == "top" and sys.stdout.isatty():
+            print("\033[2J\033[H", end="")
+        print("WORKSPACE\tNODE\tSTATE")
+        for entry in sorted(entries, key=lambda item: item["workspace_id"]):
+            for node in entry["nodes"]:
+                status = "running" if node["status"] == "running" else "queued"
+                print(f'{entry["workspace_id"]}\t{node["node_id"]}\t{status}')
+        sys.stdout.flush()
+        if args.operation != "top":
+            return
+        time.sleep(args.interval)
+
+
+def _load(args):
+    if args.list_file is not None:
+        if args.workfile or args.name is not None or args.autounload:
+            raise UsageError("Use 'space load -r <list-file>' without a workfile, --name, or --autounload")
+        directory = os.path.dirname(os.path.abspath(args.list_file))
+        with open(args.list_file, encoding="utf-8") as handle:
+            entries = [line.strip() for line in handle]
+        paths = [os.path.join(directory, entry) for entry in entries if entry and not entry.startswith("#")]
     else:
-        _main_impl()
-
-
-def _main_impl():
-    # Handle --version flag at top level
-    if "--version" in sys.argv or "-v" in sys.argv:
-        print_version()
-        return
-
-    # Default behaviour: open web UI with default workfile.
-    if len(sys.argv) == 1:
-        wf = ensure_workfile()
+        if not args.workfile:
+            raise UsageError("Supply a workfile or use -r <list-file>")
+        paths = [args.workfile]
+    client = WorkspaceClient(args.server_url)
+    failed = False
+    for path in paths:
         try:
-            server_url = utils.resolve_server()
-            registration = register_workspace(server_url, wf)
-            ws_id = registration.get("workspace_id") or compute_workspace_id(wf)
-            base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-            _launch_browser_async(base_url)
-            print(f"Opening workspace {ws_id} in browser: {base_url}")
-            print(f"workspace_id: {ws_id}")
-            print(f"workfile: {wf}")
-        except RuntimeError as e:
-            print(f"Error: {e}")
-            sys.exit(1)
-        return
+            workspace = client.request("POST", "/workspace/register", json={
+                "path": os.path.abspath(path),
+                "name": args.name,
+                "autounload": args.autounload,
+                "reuse": False,
+            })
+            print(workspace["workspace_id"])
+        except ClientError as error:
+            print(f"workforce: {path}: {error}", file=sys.stderr)
+            failed = True
+    return int(failed)
 
-    known_commands = {"web", "run", "server", "edit", "node", "edge"}
-    sys.argv = _maybe_rewrite_bare_target_to_run(sys.argv, known_commands)
 
-    parser = argparse.ArgumentParser(
-        prog="workforce",
-        description="Workforce - Visual workflow orchestration and execution",
-    )
-    parser.add_argument(
-        "--version", "-v", action="store_true", help="Show version information and exit"
-    )
+def _unload(args):
+    client = WorkspaceClient(args.server_url, args.workspace)
+    client.workspace_request("DELETE", client.resolve())
 
-    subparsers = parser.add_subparsers(dest="command", required=False)
 
-    # ---------------- WEB ----------------
-    web_p = subparsers.add_parser("web", help="Launch workspace in the default browser")
-    web_p.add_argument(
-        "url_or_path",
-        nargs="?",
-        default=default_workfile(),
-        help="Workfile path or workspace URL (e.g., http://host:port/workspace/ws_abc123)",
-    )
-    web_p.add_argument(
-        "--foreground", "-f", action="store_true", help="Reserved for parity with gui"
-    )
-    web_p.add_argument(
-        "--server-url",
-        help="Server URL (overrides WORKFORCE_SERVER_URL, default http://127.0.0.1:5049)",
+def _new(args):
+    client = WorkspaceClient(args.server_url)
+    value = args.name_or_path
+    payload = {"path": os.path.abspath(value)} if _path_like(value) else {"name": value}
+    workspace = client.request("POST", "/workspace/new", json=payload)
+    print(workspace["workspace_id"])
+
+
+def _save(args):
+    client = WorkspaceClient(args.server_url, args.workspace)
+    client.workspace_request(
+        "POST", client.resolve(), "/save-as", json={"new_path": os.path.abspath(args.workfile)}
     )
 
-    def _web(args):
-        _ = args.foreground  # Reserved for parity with gui.
-        parsed = (
-            utils.parse_workspace_url(args.url_or_path) if args.url_or_path else None
-        )
 
-        if parsed:
-            server_url, ws_id = parsed
-            base_url = f"{server_url}/workspace/{ws_id}"
-            wf_path = f"<remote:{ws_id}>"
-        elif args.url_or_path and utils.looks_like_url(args.url_or_path):
-            print(f"Error: Invalid workspace URL format: {args.url_or_path}")
-            print()
-            print("Valid formats:")
-            print("  http://host:port/workspace/ws_XXXXXXXX")
-            print("  host:port/workspace/ws_XXXXXXXX")
-            print()
-            print(
-                "Note: Workspace IDs must start with 'ws_' followed by 8+ "
-                "hex characters"
-            )
-            print()
-            print("To find your workspace URL, run on the server:")
-            print("  wf server ls")
-            sys.exit(1)
-        else:
-            wf_path = ensure_workfile(args.url_or_path)
-            server_url = utils.resolve_server(server_url=args.server_url)
-            registration = register_workspace(server_url, wf_path)
-            ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-            base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
+def _interval(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("the refresh interval must be positive and finite")
+    return seconds
 
-        _launch_browser_async(base_url)
-        print(f"Opening workspace {ws_id} in browser: {base_url}")
-        if not wf_path.startswith("<remote:"):
-            print(f"workspace_id: {ws_id}")
-            print(f"workfile: {wf_path}")
-        else:
-            print(f"workspace_id: {ws_id}")
 
-    web_p.set_defaults(func=_web)
+def _run_arguments(parser):
+    parser.add_argument("workspace", nargs="?")
+    parser.add_argument("--nodes", nargs="+", metavar="NODE_ID")
+    parser.add_argument("--wrapper", metavar="TEMPLATE")
 
-    # ---------------- RUN ----------------
-    run_p = subparsers.add_parser("run", help="Execute workflow")
-    run_p.add_argument(
-        "url_or_path",
-        nargs="?",
-        default=default_workfile(),
-        help="Workfile path or workspace URL (e.g., http://host:port/workspace/ws_abc123)",
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="workforce", description="Manage and run Workforce workspaces")
+    parser.add_argument("--server-url", metavar="URL", help="select a Workforce server")
+    parser.add_argument("-v", "--version", action="version", version=f"Workforce version {__version__}")
+    commands = parser.add_subparsers(title="commands")
+
+    def command(group, name, handler, help_text, aliases=(), operation=None):
+        leaf = group.add_parser(name, aliases=aliases, help=help_text, description=help_text, allow_abbrev=False)
+        leaf.set_defaults(handler=handler, operation=operation or name)
+        return leaf
+
+    command(commands, "open", _open, "Open a workspace or the server index").add_argument("workspace", nargs="?")
+    command(commands, "status", _status, "Show registered workspaces and workfile links").add_argument("workspace", nargs="?")
+    server = commands.add_parser("server", help="Manage the Workforce server")
+    admin = server.add_subparsers(dest="server_command", required=True)
+    command(admin, "up", _up, "Start a local Workforce server", ["start"]).add_argument(
+        "--foreground", action="store_true"
     )
-    run_p.add_argument("--nodes", nargs="*", help="Specific node IDs to run.")
-    run_p.add_argument(
-        "--wrapper",
-        default=None,
-        help=(
-            "Command wrapper override; defaults to workfile graph wrapper "
-            "when omitted."
-        ),
+    command(admin, "down", _down, "Request shutdown", ["stop"])
+    command(admin, "ps", _ps, "List queued and running nodes").add_argument("workspace", nargs="?")
+    top = command(admin, "top", _ps, "Refresh the process list")
+    top.add_argument("workspace", nargs="?")
+    top.add_argument("-n", type=_interval, default=2.0, dest="interval", metavar="SECONDS")
+
+    space = commands.add_parser("space", help="Manage workspaces")
+    actions = space.add_subparsers(dest="space_command", required=True)
+    command(actions, "ps", _ps, "List queued and running nodes in a workspace", operation="space_ps").add_argument(
+        "workspace", nargs="?"
     )
-    run_p.add_argument(
-        "--server-url",
-        help="Server URL (overrides WORKFORCE_SERVER_URL, default http://127.0.0.1:5049)",
-    )
+    load = command(actions, "load", _load, "Register linked GraphML workfiles")
+    load.add_argument("workfile", nargs="?")
+    load.add_argument("-r", dest="list_file", metavar="LIST_FILE")
+    load.add_argument("--name", metavar="ID")
+    load.add_argument("--autounload", action="store_true")
+    command(actions, "unload", _unload, "Unload a workspace").add_argument("workspace")
 
-    def _run(args):
-        # Check if input is a workspace URL
-        parsed = (
-            utils.parse_workspace_url(args.url_or_path) if args.url_or_path else None
-        )
+    for group in (commands, actions):
+        _run_arguments(command(group, "run", _run, "Run a linked workspace"))
+        command(group, "new", _new, "Create a workspace").add_argument("name_or_path")
+        save = command(group, "save", _save, "Save and relink a workspace")
+        save.add_argument("workspace")
+        save.add_argument("workfile")
+    return parser
 
-        if parsed:
-            # Direct workspace URL provided
-            server_url, ws_id = parsed
-            base_url = f"{server_url}/workspace/{ws_id}"
-            wf_path = f"<remote:{ws_id}>"
-            # Import here to avoid circular dependency
-            from workforce.run.client import Runner
 
-            runner = Runner(
-                base_url,
-                workspace_id=ws_id,
-                workfile_path=wf_path,
-                wrapper=args.wrapper,
-            )
-            runner.start(initial_nodes=args.nodes)
-        elif args.url_or_path and utils.looks_like_url(args.url_or_path):
-            # Looks like a URL but parsing failed - give helpful error
-            print(f"Error: Invalid workspace URL format: {args.url_or_path}")
-            print()
-            print("Valid formats:")
-            print("  http://host:port/workspace/ws_XXXXXXXX")
-            print("  host:port/workspace/ws_XXXXXXXX")
-            print()
-            print(
-                "Note: Workspace IDs must start with 'ws_' followed by 8+ "
-                "hex characters"
-            )
-            print()
-            print("To find your workspace URL, run on the server:")
-            print("  wf server ls")
-            sys.exit(1)
-        else:
-            # Traditional file path
-            wf_path = ensure_workfile(args.url_or_path)
-            server_url = utils.resolve_server(server_url=args.server_url)
-            registration = register_workspace(server_url, wf_path)
-            ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-            base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-            from workforce.run.client import Runner
-
-            runner = Runner(
-                base_url,
-                workspace_id=ws_id,
-                workfile_path=wf_path,
-                wrapper=args.wrapper,
-            )
-            runner.start(initial_nodes=args.nodes)
-
-    run_p.set_defaults(func=_run)
-
-    # ---------------- SERVER ----------------
-    server_p = subparsers.add_parser(
-        "server", help="Manage the single machine-wide server"
-    )
-    server_sub = server_p.add_subparsers(dest="server_command", required=True)
-
-    # Start (background by default)
-    sp = server_sub.add_parser("start", help="Start the server (background by default)")
-    sp.add_argument(
-        "--foreground",
-        action="store_true",
-        help="Run in foreground instead of background",
-    )
-    sp.add_argument(
-        "--host", default="127.0.0.1", help="Host to bind to (default: 127.0.0.1)"
-    )
-    sp.add_argument(
-        "--port", type=int, default=5049, help="Port to bind to (default: 5049)"
-    )
-    sp.add_argument(
-        "--log-dir", help="Directory for server.log (default: ~/.workforce)"
-    )
-    sp.set_defaults(func=lambda args: server_cmd_start(args))
-
-    # Stop
-    sp2 = server_sub.add_parser("stop", help="Stop the machine-wide server")
-    sp2.set_defaults(func=lambda args: server_cmd_stop(args))
-
-    # List (diagnostic)
-    sp3 = server_sub.add_parser("ls", help="List active workspaces")
-    sp3.add_argument(
-        "--server-url", help="Server URL to query (default: current running server)"
-    )
-    sp3.set_defaults(func=lambda args: server_cmd_list(args))
-
-    # Add workspace registration
-    sp4 = server_sub.add_parser(
-        "add", help="Register a workspace path with the running server"
-    )
-    sp4.add_argument("path", help="Workfile path to register")
-    sp4.add_argument(
-        "--host", default=None, help="Server host (overrides WORKFORCE_SERVER_URL)"
-    )
-    sp4.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="Server port (overrides WORKFORCE_SERVER_URL)",
-    )
-
-    def _server_add(args):
-        server_url = None
-        if args.host and args.port:
-            server_url = f"http://{args.host}:{args.port}"
-        registration = register_workspace(
-            utils.resolve_server(server_url=server_url), ensure_workfile(args.path)
-        )
-        print(f"workspace_id: {registration.get('workspace_id')}")
-        print(f"url: {registration.get('url')}")
-
-    sp4.set_defaults(func=_server_add)
-
-    # Remove workspace
-    sp5 = server_sub.add_parser("rm", help="Remove a workspace from the running server")
-    sp5.add_argument("workspace_id", help="Workspace ID to remove")
-    sp5.add_argument(
-        "--host", default=None, help="Server host (overrides WORKFORCE_SERVER_URL)"
-    )
-    sp5.add_argument(
-        "--port",
-        type=int,
-        default=None,
-        help="Server port (overrides WORKFORCE_SERVER_URL)",
-    )
-
-    def _server_rm(args):
-        server_url = None
-        if args.host and args.port:
-            server_url = f"http://{args.host}:{args.port}"
-        server_url = utils.resolve_server(server_url=server_url, start_if_missing=False)
-        result = utils.remove_workspace(server_url, args.workspace_id)
-        print(json.dumps(result))
-
-    sp5.set_defaults(func=_server_rm)
-
-    # ---------------- EDIT ----------------
-    edit_p = subparsers.add_parser("edit", help="Edit workflow graph via API")
-    edit_sub = edit_p.add_subparsers(dest="edit_cmd", required=True)
-
-    # --- add-node ---
-    en = edit_sub.add_parser("add-node")
-    en.add_argument("filename")
-    en.add_argument("label")
-    en.add_argument("--x", type=float, default=0)
-    en.add_argument("--y", type=float, default=0)
-    en.add_argument("--status", default="")
-
-    def _add_node(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_add_node(args, base_url, ws_id)
-
-    en.set_defaults(func=_add_node)
-
-    # --- remove-node ---
-    ern = edit_sub.add_parser("remove-node")
-    ern.add_argument("filename")
-    ern.add_argument("node_id")
-
-    def _remove_node(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_remove_node(args, base_url, ws_id)
-
-    ern.set_defaults(func=_remove_node)
-
-    # --- add-edge ---
-    ee = edit_sub.add_parser("add-edge")
-    ee.add_argument("filename")
-    ee.add_argument("source")
-    ee.add_argument("target")
-
-    def _add_edge(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_add_edge(args, base_url, ws_id)
-
-    ee.set_defaults(func=_add_edge)
-
-    # --- remove-edge ---
-    ere = edit_sub.add_parser("remove-edge")
-    ere.add_argument("filename")
-    ere.add_argument("source")
-    ere.add_argument("target")
-
-    def _remove_edge(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_remove_edge(args, base_url, ws_id)
-
-    ere.set_defaults(func=_remove_edge)
-
-    # --- edit-status ---
-    es = edit_sub.add_parser("edit-status")
-    es.add_argument("filename")
-    es.add_argument("element_type", choices=["node", "edge"])
-    es.add_argument("element_id")
-    es.add_argument("value")
-
-    def _edit_status(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_edit_status(args, base_url, ws_id)
-
-    es.set_defaults(func=_edit_status)
-
-    # --- edit-wrapper ---
-    ew = edit_sub.add_parser("edit-wrapper")
-    ew.add_argument("filename")
-    ew.add_argument("wrapper")
-
-    def _edit_wrapper(args):
-        wf_path = ensure_workfile(args.filename)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = registration.get("url") or f"{server_url}/workspace/{ws_id}"
-        cmd_edit_wrapper(args, base_url, ws_id)
-
-    ew.set_defaults(func=_edit_wrapper)
-
-    # ---------------- NODE / EDGE ----------------
-    def _workspace_action(args):
-        wf_path = ensure_workfile(args.worksession)
-        server_url = utils.resolve_server()
-        registration = register_workspace(server_url, wf_path)
-        ws_id = registration.get("workspace_id") or compute_workspace_id(wf_path)
-        base_url = server_url
-        if args.func is cmd_edit_status:
-            args.element_id = args.node_id
-        if args.func is cmd_edit_node_label:
-            args.label = args.value
-        if args.func is cmd_edit_edge_type:
-            args.func = cmd_edit_edge_type_by_id
-        args.func(args, base_url, ws_id)
-
-    from workforce.edit.client import (
-        cmd_edit_edge_type, cmd_edit_node_command, cmd_edit_node_label, cmd_node_status,
-        cmd_list_nodes, cmd_list_edges, cmd_edit_edge_type_by_id,
-    )
-
-    node_p = subparsers.add_parser("node", help="Manage workflow nodes")
-    node_sub = node_p.add_subparsers(dest="node_command", required=True)
-    node_add = node_sub.add_parser("add", help="Add a node")
-    node_add.add_argument("worksession")
-    node_add.add_argument("command")
-    node_add.set_defaults(func=cmd_add_node, _new_workspace_cli=True, x=0, y=0, status="")
-
-    node_edit = node_sub.add_parser("edit", help="Edit a node")
-    node_edit_sub = node_edit.add_subparsers(dest="node_edit_field", required=True)
-    for field in ("status", "command", "name"):
-        field_parser = node_edit_sub.add_parser(field)
-        field_parser.add_argument("worksession")
-        field_parser.add_argument("node_id")
-        field_parser.add_argument("value")
-        field_parser.set_defaults(func={"status": cmd_edit_status, "command": cmd_edit_node_command, "name": cmd_edit_node_label}[field], element_type="node", _new_workspace_cli=True)
-    node_ls = node_sub.add_parser("ls", help="List nodes")
-    node_ls.add_argument("worksession")
-    node_ls.set_defaults(func=cmd_list_nodes, _new_workspace_cli=True)
-    node_status = node_sub.add_parser("status", help="Show a node status")
-    node_status.add_argument("--id", dest="node_id", required=True)
-    node_status.add_argument("worksession")
-    node_status.set_defaults(func=cmd_node_status, _new_workspace_cli=True)
-
-    edge_p = subparsers.add_parser("edge", help="Manage workflow edges")
-    edge_sub = edge_p.add_subparsers(dest="edge_command", required=True)
-    edge_add = edge_sub.add_parser("add", help="Add an edge")
-    edge_add.add_argument("worksession")
-    edge_add.add_argument("source")
-    edge_add.add_argument("target")
-    edge_add.add_argument("--blocking", dest="edge_type", action="store_const", const="blocking", default="blocking")
-    edge_add.add_argument("--nonblocking", dest="edge_type", action="store_const", const="non-blocking")
-    edge_add.set_defaults(func=cmd_add_edge, _new_workspace_cli=True)
-    edge_edit = edge_sub.add_parser("edit", help="Edit an edge")
-    edge_edit_sub = edge_edit.add_subparsers(dest="edge_edit_field", required=True)
-    edge_type = edge_edit_sub.add_parser("type")
-    edge_type.add_argument("worksession")
-    edge_type.add_argument("edge_id")
-    edge_type_group = edge_type.add_mutually_exclusive_group(required=True)
-    edge_type_group.add_argument("--blocking", dest="edge_type", action="store_const", const="blocking")
-    edge_type_group.add_argument("--nonblocking", dest="edge_type", action="store_const", const="non-blocking")
-    edge_type.set_defaults(func=cmd_edit_edge_type, _new_workspace_cli=True)
-    edge_ls = edge_sub.add_parser("ls", help="List edges")
-    edge_ls.add_argument("worksession")
-    edge_ls.set_defaults(func=cmd_list_edges, _new_workspace_cli=True)
-
-    # Parse arguments and execute the corresponding function
-    args = parser.parse_args()
-
-    # Handle version flag if passed to parser
-    if hasattr(args, "version") and args.version:
-        print_version()
-        return
-
-    # If no command provided, show help
-    if not hasattr(args, "func"):
+def main(argv=None):
+    parser = _parser()
+    global_options = argparse.ArgumentParser(prog="workforce", add_help=False, allow_abbrev=False)
+    global_options.add_argument("--server-url")
+    options, remaining = global_options.parse_known_args(argv)
+    if not remaining:
         parser.print_help()
-        return
+        return 0
+    try:
+        first = remaining[0]
+        if first in RETIRED_COMMANDS:
+            raise UsageError(f"Use {RETIRED_COMMANDS[first]} in place of '{first}'")
+        if first not in COMMANDS and not first.startswith("-"):
+            bare = argparse.ArgumentParser(prog="workforce", allow_abbrev=False)
+            _run_arguments(bare)
+            args = bare.parse_args(remaining)
+            args.handler = _run
+            args.operation = "bare"
+        else:
+            args = parser.parse_args(remaining)
+        args.server_url = options.server_url
+        return args.handler(args) or 0
+    except UsageError as error:
+        parser.error(str(error))
+    except (ClientError, RuntimeError, OSError, UnicodeError) as error:
+        print(f"workforce: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
-    if getattr(args, "_new_workspace_cli", False):
-        _workspace_action(args)
-    else:
-        args.func(args)
-
-
-# -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

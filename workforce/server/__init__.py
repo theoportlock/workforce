@@ -10,7 +10,6 @@ import socket
 import sys
 import logging
 import threading
-import atexit
 import shutil
 from logging.handlers import RotatingFileHandler
 
@@ -34,7 +33,7 @@ log = logging.getLogger(__name__)
 _app = None
 _socketio = None
 _contexts: dict[str, ServerContext] = {}
-_contexts_lock = threading.Lock()
+_contexts_lock = threading.RLock()
 _bind_host: str | None = None
 _bind_port: int | None = None
 _log_configured = False
@@ -149,132 +148,63 @@ def get_bind_info() -> tuple[str | None, int | None]:
     return _bind_host, _bind_port
 
 
-def get_or_create_context(workspace_id: str, workfile_path: str) -> ServerContext:
-    """Get existing context or create a new one for the workspace."""
-    global _contexts, _socketio
+def get_or_create_context(
+    workspace_id: str, workfile_path: str | None, *, graph=None, autounload=False
+) -> ServerContext:
+    """Publish an initialized workspace and start its worker exactly once."""
+    from workforce import edit
 
     with _contexts_lock:
         if workspace_id in _contexts:
             return _contexts[workspace_id]
+        if graph is None:
+            graph = edit.load_graph(workfile_path)
 
-        # Create new context
-        cache_dir = platformdirs.user_cache_dir("workforce")
-        workspace_cache_dir = os.path.join(cache_dir, workspace_id)
-        os.makedirs(workspace_cache_dir, exist_ok=True)
+        for _, attrs in graph.nodes(data=True):
+            attrs.pop("pid", None)
+            if attrs.get("status") == "running":
+                attrs["status"] = "fail"
+            elif attrs.get("status") in ("ready", "run"):
+                attrs["status"] = ""
+        for _, _, attrs in graph.edges(data=True):
+            if attrs.get("status") in ("ready", "to_run"):
+                attrs["status"] = ""
 
-        _, _socketio = get_app()
-
+        _, socketio = get_app()
         ctx = ServerContext(
             workspace_id=workspace_id,
             workfile_path=workfile_path,
-            server_cache_dir=workspace_cache_dir,
+            server_cache_dir=_cache_root(),
             mod_queue=std_queue.Queue(),
-            socketio=_socketio,
+            socketio=socketio,
+            cached_graph=graph,
+            autounload=autounload,
+            managed=True,
         )
+        server_sockets.register_event_handlers(ctx)
+        start_graph_worker(ctx)
         _contexts[workspace_id] = ctx
-        log.info(
-            f"Created workspace context: {workspace_id} for {workfile_path} (clients: {ctx.client_count})"
-        )
-
-    # Register handlers and start worker AFTER releasing lock to avoid deadlock
-    # Register event handlers for this workspace
-    server_sockets.register_event_handlers(ctx)
-
-    # Start the worker thread for this context
-    start_graph_worker(ctx)
-
-    return ctx
+        return ctx
 
 
-def destroy_context(workspace_id: str):
-    """Destroy and cleanup a workspace context.
-
-    Worker thread is not explicitly stopped - it will exit with the server process.
-    """
-    global _contexts
-
-    # Get context but DON'T remove from registry yet
-    with _contexts_lock:
-        if workspace_id not in _contexts:
-            return
-        ctx = _contexts[workspace_id]
-
-    # Clear EventBus subscriptions to prevent lingering references
-    if hasattr(ctx, "events") and ctx.events:
-        # EventBus will be garbage collected, but explicitly clear subscriptions
-        ctx.events._subscribers.clear()
-        log.debug(f"Cleared EventBus subscriptions for {workspace_id}")
-
-    # Clear run tracking
-    ctx.active_runs.clear()
-    ctx.active_node_run.clear()
-
-    # Remove from registry
-    with _contexts_lock:
-        _contexts.pop(workspace_id, None)
-
-    # Clean up workspace cache to prevent unbounded disk growth
-    _clean_workspace_cache(workspace_id)
-
-    log.info(f"Destroyed workspace context: {workspace_id}")
-
-
-def _stop_nodes_for_workspace(workspace_id: str) -> dict:
-    """Kill running processes for a workspace. Used by manual stop_server().
-
-    Returns:
-        dict with keys: killed (count), errors (list), stopped_nodes (list)
-    """
-    from workforce import edit
-
+def destroy_context(workspace_id: str, *, expected=None):
+    """Close the worker and remove this registration, even if the ID is later reused."""
     ctx = get_context(workspace_id)
-    if not ctx:
-        return {"killed": 0, "errors": [], "stopped_nodes": []}
-
-    try:
-        G = edit.load_graph(ctx.workfile_path)
-        running_nodes = []
-        killed = 0
-        errors = []
-
-        # Attempt to kill processes for nodes marked as running
-        for node_id, attrs in G.nodes(data=True):
-            if attrs.get("status") == "running":
-                running_nodes.append(node_id)
-                pid_raw = attrs.get("pid", "")
-                pid_str = str(pid_raw).strip() if pid_raw is not None else ""
-                if pid_str.isdigit():
-                    try:
-                        os.kill(int(pid_str), signal.SIGKILL)
-                        killed += 1
-                    except Exception as e:
-                        errors.append(f"{node_id}:{pid_str}:{e}")
-
-        # Mark all running nodes as failed (enqueue through worker)
-        for node_id in running_nodes:
-            run_id = ctx.active_node_run.get(node_id)
-            ctx.enqueue_status(ctx.workfile_path, "node", node_id, "fail", run_id)
-
-        return {"killed": killed, "errors": errors, "stopped_nodes": running_nodes}
-    except Exception as e:
-        log.exception(f"Error stopping nodes for {workspace_id}")
-        return {"killed": 0, "errors": [str(e)], "stopped_nodes": []}
+    if ctx is None or (expected is not None and ctx is not expected):
+        return
+    with ctx.state_lock, _contexts_lock:
+        if _contexts.get(workspace_id) is not ctx:
+            return
+        ctx.closing = True
+        ctx.socketio.close_room(f"ws:{workspace_id}", namespace="/")
+        del _contexts[workspace_id]
+        ctx.mod_queue.put(None)
 
 
 def _cache_root() -> str:
+    if os.environ.get("WORKFORCE_RUNTIME_DIR"):
+        return os.path.join(utils.runtime_dir(), "cache")
     return platformdirs.user_cache_dir("workforce")
-
-
-def _clean_workspace_cache(workspace_id: str):
-    """Remove cache for a specific workspace."""
-    root = _cache_root()
-    path = os.path.join(root, workspace_id)
-    try:
-        if os.path.exists(path):
-            shutil.rmtree(path, ignore_errors=True)
-            log.debug(f"Cleaned cache for workspace {workspace_id}")
-    except Exception as e:
-        log.warning(f"Failed to remove cache for {workspace_id}: {e}")
 
 
 def _cycle_workspace_caches(max_cache_size_mb: int = 500, max_age_days: int = 7):
@@ -374,7 +304,7 @@ def get_context(workspace_id: str) -> ServerContext | None:
 
 def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
     """Check if a port is already in use on any interface."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((host, port))
@@ -385,7 +315,7 @@ def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
 
 def _is_compatible_server(host: str, port: int) -> bool:
     """Check whether something listening on the port looks like a Workforce server."""
-    url = f"http://{host}:{port}/workspaces"
+    url = f"{utils.http_origin(host, port)}/workspaces"
     try:
         with urllib.request.urlopen(url, timeout=1) as resp:
             if resp.status != 200:
@@ -405,14 +335,7 @@ def start_server(
     port: int = 5049,
     log_dir: str | None = None,
 ):
-    """Start the single machine-wide server with explicit host/port.
-
-    Environment variable precedence:
-    - Server binds to WORKFORCE_HOST (if set) or host parameter
-    - Server binds to WORKFORCE_PORT (if set) or port parameter
-    - Health checks use WORKFORCE_URL (if set), else derive from host/port
-    - Logs written to WORKFORCE_LOG_DIR (if set) or log_dir parameter
-    """
+    """Start a local server at the requested address and port."""
 
     log_dir = log_dir or os.environ.get("WORKFORCE_LOG_DIR")
     skip_lock = os.environ.get("WORKFORCE_SKIP_LOCK", "0") in ("1", "true", "True")
@@ -430,6 +353,8 @@ def start_server(
     if pid_info and _pid_alive(pid_info[2]):
         existing_host, existing_port, existing_pid = pid_info
         if _is_compatible_server(existing_host, existing_port):
+            if port != existing_port:
+                raise RuntimeError(f"A local Workforce server is already running on port {existing_port}")
             print(
                 f"Server already running on http://{existing_host}:{existing_port} (pid {existing_pid})"
             )
@@ -446,129 +371,100 @@ def start_server(
             "Another server start is in progress or server already running"
         )
 
-    # Only setup logging in foreground mode to avoid concurrent file access
-    if not background:
-        _setup_logging(log_dir)
-
-    # Check if server already running via HTTP health check
     if background:
-        check_url = os.environ.get("WORKFORCE_URL")
-        if not check_url:
-            check_url = f"http://{host}:{port}"
-
         try:
-            with urllib.request.urlopen(f"{check_url}/workspaces", timeout=2) as resp:
-                if resp.status == 200:
-                    print(f"Server already running on {check_url}")
-                    _release_lock()
-                    return
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
-            # Health check failed - but the port might still be in use
-            # Fall through to port check below
-            pass
+            _launch_background_server(host, port, log_dir)
+        finally:
+            _release_lock()
+        return
 
-    # Ensure host/port are available
-    if is_port_in_use(port, host=host):
-        # Port is in use. For background starts, just raise an error and let the caller handle it
-        # (they can either wait for the server to start or use a different port)
-        _release_lock()
-        raise RuntimeError(f"Port {port} on {host} is already in use")
+    from werkzeug.serving import make_server
 
-    if background and sys.platform != "emscripten":
-        env = os.environ.copy()
-        env["WORKFORCE_SKIP_LOCK"] = "1"
-        if log_dir:
-            env["WORKFORCE_LOG_DIR"] = log_dir
-
-        import workforce
-
-        package_root = os.path.dirname(
-            os.path.dirname(os.path.abspath(workforce.__file__))
-        )
-        pythonpath = env.get("PYTHONPATH", "")
-        if package_root not in pythonpath.split(os.pathsep):
-            env["PYTHONPATH"] = (
-                f"{package_root}{os.pathsep}{pythonpath}"
-                if pythonpath
-                else package_root
-            )
-
-        cmd = [
-            sys.executable,
-            "-m",
-            "workforce",
-            "server",
-            "start",
-            "--foreground",
-            "--host",
-            host,
-            "--port",
-            str(port),
-        ]
-        if log_dir:
-            cmd += ["--log-dir", log_dir]
-
-        print(f"Starting background server: {' '.join(cmd)}")
-
-        # On Windows, detach subprocess from parent console to avoid signal propagation
-        creation_flags = 0
-        if sys.platform == "win32":
-            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
-
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            cwd=os.getcwd(),
-            env=env,
-            creationflags=creation_flags,
-        )
-
-        # Wait for server to be ready with HTTP health check (10 second timeout)
-        print(f"Starting background server on http://{host}:{port}")
-        server_url = f"http://{host}:{port}"
-        start_time = time.time()
-        timeout = 10
-
-        while time.time() - start_time < timeout:
-            try:
-                with urllib.request.urlopen(
-                    f"{server_url}/workspaces", timeout=1
-                ) as resp:
-                    if resp.status == 200:
-                        print("Server is ready")
-                        _release_lock()
-                        return
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
-                # Server not ready yet, continue waiting
-                pass
-            time.sleep(0.2)
-
-        # Timeout waiting for server to start
-        _release_lock()
-        raise RuntimeError(
-            f"Background server failed to start within {timeout} seconds"
-        )
-
-    # Foreground server
-    app, socketio = get_app()
-
+    app = None
     global _bind_host, _bind_port
     _bind_host, _bind_port = host, port
 
-    _write_pid_file(host, port, os.getpid())
+    listener = None
+    old_signal_handler = None
 
-    log.info(f"Starting Workforce server on http://{host}:{port}")
-    log.info("Server ready. Waiting for client connections...")
+    def terminate(_signum, _frame):
+        raise KeyboardInterrupt
 
     try:
-        socketio.run(app, host=host, port=port, allow_unsafe_werkzeug=True, debug=True, use_reloader=False)
+        _setup_logging(log_dir)
+        app, _ = get_app()
+        listener = make_server(host, port, app, threaded=True)
+        app.config["WORKFORCE_SHUTDOWN"] = listener.shutdown
+        _write_pid_file(host, port, os.getpid())
+        if threading.current_thread() is threading.main_thread():
+            old_signal_handler = signal.signal(signal.SIGTERM, terminate)
+        log.info("Starting Workforce server on %s", utils.http_origin(host, port))
+        listener.serve_forever()
     except KeyboardInterrupt:
-        log.info("Server interrupted, triggering graceful shutdown...")
-        log.info("Server shutdown requested via keyboard interrupt.")
+        log.info("Server interrupted")
     finally:
+        if old_signal_handler is not None:
+            signal.signal(signal.SIGTERM, old_signal_handler)
+        if app is not None:
+            app.config.pop("WORKFORCE_SHUTDOWN", None)
+        if listener is not None:
+            listener.server_close()
+        for ctx in server_routes.workspaces.contexts():
+            destroy_context(ctx.workspace_id, expected=ctx)
+            if ctx.worker_thread is not None:
+                ctx.worker_thread.join(timeout=2)
+        pid_info = _read_pid_file()
+        if pid_info is not None and pid_info[2] == os.getpid():
+            os.unlink(_pid_file())
         _release_lock()
-        log.info("Server shutdown complete.")
+
+
+def _launch_background_server(host, port, log_dir):
+    endpoint = utils.http_origin(host, port)
+    if _is_compatible_server(host, port):
+        print(f"Server already running on {endpoint}")
+        return
+    if is_port_in_use(port, host=host):
+        raise RuntimeError(f"Port {port} on {host} is already in use")
+
+    env = os.environ.copy()
+    env["WORKFORCE_SKIP_LOCK"] = "1"
+    package_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    pythonpath = env.get("PYTHONPATH", "")
+    if package_root not in pythonpath.split(os.pathsep):
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (package_root, pythonpath)))
+
+    command = [sys.executable, "-m", "workforce.server", "--host", host, "--port", str(port)]
+    if log_dir:
+        command.extend(("--log-dir", log_dir))
+    print(f"Starting background server on {endpoint}")
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+        start_new_session=sys.platform != "win32",
+    )
+    ready = False
+    try:
+        deadline = time.monotonic() + 10
+        while process.poll() is None and time.monotonic() < deadline:
+            if _is_compatible_server(host, port):
+                ready = True
+                print(f"Server ready at {endpoint}")
+                return
+            time.sleep(0.2)
+        raise RuntimeError(f"Background Workforce server failed to start at {endpoint}")
+    finally:
+        if not ready and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def stop_server():

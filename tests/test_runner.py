@@ -310,7 +310,8 @@ def test_runner_uses_graph_wrapper_when_cli_wrapper_not_provided():
         runner.sio = MagicMock()
         runner.sio.sid = "sid-1"
         runner.sio.connect = MagicMock()
-        runner.sio.wait = MagicMock()
+        runner._finished.set()
+        runner._complete.set()
 
         runner.start(initial_nodes=[])
         assert runner.wrapper == "bash -c \"sleep 1; {}\""
@@ -336,7 +337,8 @@ def test_runner_prefers_cli_wrapper_over_graph_wrapper():
         runner.sio = MagicMock()
         runner.sio.sid = "sid-1"
         runner.sio.connect = MagicMock()
-        runner.sio.wait = MagicMock()
+        runner._finished.set()
+        runner._complete.set()
 
         runner.start(initial_nodes=[])
         assert runner.wrapper == "python -c {}"
@@ -530,15 +532,13 @@ def test_run_selects_failed_nodes_when_present(temp_graph_file):
 
 
 def test_run_with_explicit_node_selection(temp_graph_file):
-    """Test that run uses explicitly selected nodes when provided."""
+    """A selected node is a root when its predecessors are outside the selection."""
     nodes = create_simple_linear_graph(temp_graph_file)
-    
-    # Explicitly select node B (not a root node)
-    selected = [nodes["b"]]
-    
-    # This should start from B, not A
-    G = edit.load_graph(temp_graph_file)
-    assert nodes["b"] in G.nodes
+    graph = edit.load_graph(temp_graph_file)
+    selection = graph.subgraph([nodes["b"]])
+
+    assert graph.in_degree(nodes["b"]) > 0
+    assert list(selection.in_degree()) == [(nodes["b"], 0)]
 
 
 def test_run_with_multiple_root_nodes(temp_graph_file):

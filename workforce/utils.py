@@ -5,7 +5,10 @@ utils.py — Shared Workforce utilities for workspace identification,
 networking, and interacting with the fixed-port multi-tenant server.
 """
 
+import base64
+import binascii
 import hashlib
+import re
 import json
 import os
 import socket
@@ -66,6 +69,26 @@ def compute_workspace_id(workfile_path: str) -> str:
     return f"ws_{hash_hex}"
 
 
+def workspace_url_segment(workspace_id: str) -> str:
+    if re.fullmatch(r"ws_[A-Za-z0-9]{8,}", workspace_id):
+        return workspace_id
+    encoded = base64.urlsafe_b64encode(workspace_id.encode("utf-8")).decode("ascii")
+    return "~" + encoded.rstrip("=")
+
+
+def workspace_id_from_segment(segment: str) -> str | None:
+    if re.fullmatch(r"ws_[A-Za-z0-9]{8,}", segment):
+        return segment
+    if not re.fullmatch(r"~[A-Za-z0-9_-]+", segment):
+        return None
+    try:
+        encoded = segment[1:]
+        workspace_id = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    return workspace_id if workspace_url_segment(workspace_id) == segment else None
+
+
 def parse_workspace_url(url: str) -> tuple[str, str] | None:
     """
     Parse a workspace URL to extract server URL and workspace ID.
@@ -78,22 +101,17 @@ def parse_workspace_url(url: str) -> tuple[str, str] | None:
     Returns:
         (server_url, workspace_id) tuple or None if not a valid workspace URL
     """
-    import re
-    
-    # Add http:// if missing
-    if not url.startswith(('http://', 'https://')):
-        url = 'http://' + url
-    
-    # Match pattern: http://host:port/workspace/ws_XXXXXXXX[/endpoint]
-    # Workspace ID format: ws_ followed by 8+ alphanumeric characters
-    pattern = r'^(https?://[^/]+)/workspace/(ws_[a-zA-Z0-9]{8,})(?:/.*)?$'
-    match = re.match(pattern, url)
-    
-    if match:
-        server_url = match.group(1)
-        workspace_id = match.group(2)
-        return (server_url, workspace_id)
-    
+    if "://" not in url:
+        url = "http://" + url
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
+    except ValueError:
+        return None
+    match = re.match(r"^/workspace/([^/]+)(?:/.*)?$", parsed.path)
+    if match and (workspace_id := workspace_id_from_segment(match[1])):
+        return f"{parsed.scheme}://{parsed.netloc}", workspace_id
     return None
 
 
@@ -139,7 +157,7 @@ def get_workspace_url(workspace_id: str, endpoint: str = "") -> str:
     Discovers or starts the server via resolve_server().
     """
     server_url = resolve_server()
-    base = f"{server_url}/workspace/{workspace_id}"
+    base = f"{server_url}/workspace/{workspace_url_segment(workspace_id)}"
     if endpoint:
         if not endpoint.startswith("/"):
             endpoint = "/" + endpoint
@@ -174,7 +192,7 @@ def _post(base_url: str, endpoint: str, payload: dict | None = None, retry_on_co
                 method="POST",
             )
             
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 resp_data = resp.read().decode("utf-8")
                 try:
                     return json.loads(resp_data)
@@ -270,7 +288,7 @@ def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
 
 def runtime_dir() -> str:
     """Return the directory used for runtime artifacts (~/.workforce)."""
-    path = os.path.join(os.path.expanduser("~"), ".workforce")
+    path = os.environ.get("WORKFORCE_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".workforce")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -300,10 +318,7 @@ def _read_pid_file() -> tuple[str, int, int] | None:
             lines = [line.strip() for line in f.readlines() if line.strip()]
         if len(lines) < 2:
             return None
-        host_port = lines[0]
-        if ":" not in host_port:
-            return None
-        host, port_str = host_port.split(":", 1)
+        host, port_str = lines[0].rsplit(":", 1)
         pid = int(lines[1])
         port = int(port_str)
         return host, port, pid
@@ -356,9 +371,14 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def http_origin(host: str, port: int) -> str:
+    address = f"[{host}]" if ":" in host else host
+    return f"http://{address}:{port}"
+
+
 def _server_responding(host: str, port: int, timeout: float = 0.1) -> bool:
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/workspaces", timeout=timeout) as resp:
+        with urllib.request.urlopen(f"{http_origin(host, port)}/workspaces", timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -392,7 +412,7 @@ def register_workspace(server_url: str, workfile_path: str) -> dict:
 def remove_workspace(server_url: str, workspace_id: str) -> dict:
     """Remove a workspace from the server."""
     import urllib.request
-    url = f"{server_url.rstrip('/')}/workspace/{workspace_id}"
+    url = f"{server_url.rstrip('/')}/workspace/{workspace_url_segment(workspace_id)}"
     req = urllib.request.Request(url, method="DELETE")
     with urllib.request.urlopen(req) as resp:
         data = resp.read().decode("utf-8")
@@ -433,7 +453,7 @@ def resolve_server(server_url: str | None = None, start_if_missing: bool = True,
     pid_info = _read_pid_file()
     if pid_info:
         pid_host, pid_port, pid = pid_info
-        pid_url = f"http://{pid_host}:{pid_port}"
+        pid_url = http_origin(pid_host, pid_port)
         if _pid_alive(pid) and _server_responding(pid_host, pid_port):
             return pid_url
         try:

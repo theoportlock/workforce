@@ -9,11 +9,13 @@ This tutorial creates a small workflow, runs it, and shows how to use a loop.
 Create and connect nodes
 ------------------------
 
-Launch Workforce with a default ``Workfile``:
+Create a GraphML workfile and open it in the editor.
 
 .. code-block:: bash
 
-   workforce
+   workforce server up
+   workforce space new ./Workfile
+   workforce open ./Workfile
 
 In the worksession page, double-click empty canvas space and add these commands
 as nodes:
@@ -30,8 +32,8 @@ nodes run in order. Double-click a node later to change its command.
 
 Press ``r`` with no selection to start the root node. Press ``r`` with nodes
 selected to use those nodes as the run start. The node statuses progress from
-empty to ``run``, ``running``, and ``ran``; stdout, stderr, PID, and exit code
-are retained on each executed node.
+empty to ``run``, ``running``, and ``ran``. Workforce captures stdout, stderr,
+and exit code and tracks the PID while a node runs.
 
 Run from the CLI
 ----------------
@@ -40,14 +42,13 @@ The same work can be inspected and run from the CLI:
 
 .. code-block:: bash
 
-   workforce ls Workfile
+   workforce status ./Workfile
    workforce run Workfile
    workforce run Workfile --nodes <node-id>
    workforce run Workfile --wrapper 'docker run image bash -c "{}"'
 
-Use ``workforce node add`` and ``workforce edge add`` to create the same graph
-without the web editor. ``workforce ls nodes Workfile`` lists node IDs to use
-with the edit and run commands.
+Use the browser editor to build the graph and the CLI to inspect or run the
+linked workspace.
 
 Create a loop
 -------------

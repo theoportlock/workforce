@@ -193,15 +193,19 @@
       <h1>Workforce Server</h1>
       <p class="muted">Active sessions currently running on this server.</p>
       
-      <button class="btn-primary" onclick="createNewWorkspace()">New</button>
+      <button class="btn-primary" onclick="addWorkspace(true)">New</button>
+      <button class="btn-primary" onclick="addWorkspace(false)">Load</button>
       <h2 style="margin-top: 0;">Active Workspaces</h2>
       <ul>
         {% for item in items %}
-        <li class="workspace-item">
+        <li class="workspace-item" data-url="{{ item.url }}">
           <div class="item-content">
             <a class="item-url" href="{{ item.url }}">{{ item.url }}</a>
             <div class="item-details">
-              <span>Path: <code>{{ item.path }}</code></span>
+              <span>Path: <code>{{ item.workfile_path or "Unlinked" }}</code></span>
+              {% if item.link_status == "broken" %}
+              <span style="color: #f87171">Broken workfile link</span>
+              {% endif %}
               <span>Workspace ID: <code class="workspace-id">{{ item.workspace_id }}</code></span>
             </div>
           </div>
@@ -219,16 +223,27 @@
       </ul>
     </div>
     <script>
-      function createNewWorkspace() {
-        const path = prompt('Enter full path for the new workspace:');
+      async function workspaceRequest(url, options) {
+        try {
+          const response = await fetch(url, options);
+          if (!response.ok) {
+            const result = await response.json();
+            throw new Error(result.error || `Request failed (${response.status})`);
+          }
+          location.reload();
+        } catch (error) {
+          alert(error.message);
+        }
+      }
+
+      function addWorkspace(create) {
+        const path = prompt(create ? 'Path for the new GraphML workfile:' : 'Path to an existing GraphML workfile:');
         if (path) {
-          fetch('/workspace/register', { 
+          workspaceRequest(create ? '/workspace/new' : '/workspace/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: path })
-          })
-            .then(res => res.ok ? location.reload() : alert('Error creating workspace'))
-            .catch(err => alert('Network error: ' + err));
+            body: JSON.stringify({ path })
+          });
         }
       }
 
@@ -260,27 +275,21 @@
 
       function saveAs(btn) {
         const item = btn.closest('.workspace-item');
-        const id = item.querySelector('.workspace-id').textContent;
-        const newPath = prompt('Enter full path to save workspace:');
+        const newPath = prompt('Path to save the GraphML workfile:');
         if (newPath) {
-          fetch(`/workspace/${id}/save-as`, { 
+          workspaceRequest(`${item.dataset.url}/save-as`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ new_path: newPath })
-          })
-            .then(res => res.ok ? location.reload() : alert('Error saving workspace'))
-            .catch(err => alert('Network error: ' + err));
+          });
         }
         btn.parentElement.classList.remove('show');
       }
 
       function removeWorkspace(btn) {
         const item = btn.closest('.workspace-item');
-        const id = item.querySelector('.workspace-id').textContent;
-        if (confirm('Are you sure you want to remove this workspace from the server?')) {
-          fetch(`/workspace/${id}`, { method: 'DELETE' })
-            .then(res => res.ok ? location.reload() : alert('Error removing workspace'))
-            .catch(err => alert('Network error: ' + err));
+        if (confirm('Unload this workspace from the server?')) {
+          workspaceRequest(item.dataset.url, { method: 'DELETE' });
         }
         btn.parentElement.classList.remove('show');
       }

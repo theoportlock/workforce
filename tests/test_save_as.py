@@ -204,8 +204,8 @@ def test_save_as_workspace_not_found(test_app):
         assert "Workspace not found" in data["error"]
 
 
-def test_save_as_new_workspace_id_computed(test_app, mock_context, temp_workfiles):
-    """Test that save-as computes correct new workspace ID."""
+def test_save_as_preserves_workspace_id(test_app, mock_context, temp_workfiles):
+    """Test that saving links the same workspace to a new path."""
     original_file, new_file = temp_workfiles
     test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
     
@@ -218,13 +218,9 @@ def test_save_as_new_workspace_id_computed(test_app, mock_context, temp_workfile
         assert response.status_code == 200
         data = response.get_json()
         
-        # Verify workspace ID is correctly computed from new path
-        expected_workspace_id = utils.compute_workspace_id(new_file)
-        assert data["new_workspace_id"] == expected_workspace_id
-        
-        # Verify URL is correct
-        expected_url = utils.get_workspace_url(expected_workspace_id)
-        assert data["new_base_url"] == expected_url
+        assert data["new_workspace_id"] == mock_context.workspace_id
+        assert data["new_base_url"] == f"http://localhost/workspace/{mock_context.workspace_id}"
+        assert mock_context.workfile_path == new_file
 
 
 def test_save_as_absolute_path_handling(test_app, mock_context, temp_workfiles):

@@ -23,6 +23,7 @@ export interface BackendGraphLink {
 export interface BackendNodeLinkGraph {
   nodes: BackendGraphNode[];
   links: BackendGraphLink[];
+  link_status?: "unlinked" | "linked" | "broken";
   graph?: {
     wrapper?: string;
   };

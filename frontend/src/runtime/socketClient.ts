@@ -20,6 +20,7 @@ declare global {
       workspaceId?: string;
       workspace_id?: string;
       workfilePath?: string;
+      linkStatus?: "unlinked" | "linked" | "broken";
       workfile_path?: string;
       serverRoot?: string;
       server_root?: string;

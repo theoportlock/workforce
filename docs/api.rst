@@ -6,8 +6,9 @@ API Reference
 
 The server is authoritative for graph state. Programmatic clients must submit
 graph mutations through the server queue rather than modifying GraphML or the
-in-memory graph directly. The same operations exposed in the web frontend are
-available through the CLI.
+in-memory graph directly. The browser and CLI share the workspace management
+operations. A running server publishes their OpenAPI description at
+``/openapi.json``.
 
 Execution requests carry a run identity and operate only on their active,
 run-induced subgraph. Node completion records PID, exit code, stdout, and stderr

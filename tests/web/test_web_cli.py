@@ -1,66 +1,51 @@
-import sys
-
 import pytest
 
-from workforce import __main__ as wf_main
+from workforce import __main__ as cli, utils
 
 
-def test_wf_web_registers_workspace_and_opens_browser(monkeypatch, capsys):
-    opened = []
-    calls = {}
+def test_open_links_unloaded_workfile_and_opens_server_url(tmp_path, monkeypatch):
+    path = tmp_path / "demo.graphml"
+    calls = []
 
-    monkeypatch.setattr(wf_main, "ensure_workfile", lambda path=None: "/tmp/demo.graphml")
-
-    def fake_resolve_server(server_url=None):
-        calls["server_url_arg"] = server_url
-        return "http://127.0.0.1:6500"
-
-    monkeypatch.setattr(wf_main.utils, "resolve_server", fake_resolve_server)
-
-    def fake_register_workspace(server_url, workfile_path):
-        calls["register"] = (server_url, workfile_path)
+    def request(client, method, endpoint, **kwargs):
+        calls.append((client.origin, method, endpoint, kwargs))
+        if method == "GET":
+            if kwargs.get("params"):
+                raise cli.ClientError("Workspace is not loaded", 404)
+            return {"workspaces": []}
         return {
-            "workspace_id": "ws_test1234",
-            "url": "http://127.0.0.1:6500/workspace/ws_test1234",
+            "workspace_id": str(path),
+            "workfile_path": str(path),
+            "url": f"{client.origin}/workspace/{utils.workspace_url_segment(str(path))}",
         }
 
-    monkeypatch.setattr(wf_main, "register_workspace", fake_register_workspace)
-    # Mock _launch_browser_async instead of webbrowser.open (now async in subprocess)
-    monkeypatch.setattr(wf_main, "_launch_browser_async", lambda url: opened.append(url))
-    monkeypatch.setattr(sys, "argv", ["wf", "web", "/tmp/demo.graphml", "--server-url", "http://x:1"])
+    opened = []
+    monkeypatch.setattr(cli.WorkspaceClient, "request", request)
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
 
-    wf_main._main_impl()
-
-    assert calls["server_url_arg"] == "http://x:1"
-    assert calls["register"] == ("http://127.0.0.1:6500", "/tmp/demo.graphml")
-    assert opened == ["http://127.0.0.1:6500/workspace/ws_test1234"]
-
-    out = capsys.readouterr().out
-    assert "Opening workspace ws_test1234 in browser" in out
-    assert "workfile: /tmp/demo.graphml" in out
+    assert cli.main(["open", str(path), "--server-url", "http://server:6500"]) == 0
+    assert calls[-1] == (
+        "http://server:6500", "POST", "/workspace/register", {"json": {"path": str(path), "reuse": True}}
+    )
+    assert opened == ["http://server:6500/workspace/" + utils.workspace_url_segment(str(path))]
 
 
-def test_wf_web_accepts_workspace_url_without_register(monkeypatch):
+def test_open_url_selects_its_server_and_does_not_register(monkeypatch):
+    workspace_id = "a workspace / β"
+    url = "http://server:6500/workspace/" + utils.workspace_url_segment(workspace_id)
     opened = []
 
-    monkeypatch.setattr(wf_main, "register_workspace", lambda *_args, **_kwargs: pytest.fail("register_workspace should not be called"))
-    # Mock _launch_browser_async instead of webbrowser.open (now async in subprocess)
-    monkeypatch.setattr(wf_main, "_launch_browser_async", lambda url: opened.append(url))
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["wf", "web", "http://example.com:5049/workspace/ws_abc12345"],
-    )
+    def request(client, method, endpoint, **kwargs):
+        assert client.origin == "http://server:6500"
+        assert method == "GET"
+        return {"workspaces": [{"workspace_id": workspace_id, "url": url}]}
 
-    wf_main._main_impl()
+    monkeypatch.setenv("WORKFORCE_URL", "http://ignored:6500")
+    monkeypatch.setattr(cli.WorkspaceClient, "request", request)
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
 
-    assert opened == ["http://example.com:5049/workspace/ws_abc12345"]
-
-
-def test_wf_web_invalid_workspace_url_exits(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["wf", "web", "http://example.com:5049/workspace/not_a_workspace"])
-
-    with pytest.raises(SystemExit) as exc:
-        wf_main._main_impl()
-
-    assert exc.value.code == 1
+    assert cli.main(["open", url]) == 0
+    assert opened == [url]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["open", url, "--server-url", "http://different:6500"])
+    assert exit_info.value.code == 2

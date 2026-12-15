@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from workforce.utils import _post
+from workforce.utils import workspace_url_segment, _post
 
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_PROTOCOL_VERSIONS = {"1", "1.0"}
@@ -32,7 +32,7 @@ class WebBridge:
 
     @property
     def workspace_url(self) -> str:
-        return f"{self.server_url.rstrip('/')}/workspace/{self.workspace_id}"
+        return f"{self.server_url.rstrip('/')}/workspace/{workspace_url_segment(self.workspace_id)}"
 
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Handle a request envelope and return a response envelope.

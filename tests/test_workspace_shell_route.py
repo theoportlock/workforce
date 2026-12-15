@@ -1,4 +1,8 @@
 from flask import Flask, g, request
+from types import SimpleNamespace
+
+import networkx as nx
+from workforce.server import destroy_context, get_context
 
 from workforce.server import routes
 from workforce.utils import compute_workspace_id
@@ -16,7 +20,6 @@ def build_test_app(ctx_map=None):
             parts = request.path.strip("/").split("/")
             if len(parts) >= 2:
                 ws_id = parts[1]
-                g.workspace_id = ws_id
                 g.ctx = app.test_ctx_map.get(ws_id)
 
     return app
@@ -24,7 +27,7 @@ def build_test_app(ctx_map=None):
 
 def test_workspace_shell_returns_html_for_known_workspace():
     workspace_id = "ws_abc12345"
-    app = build_test_app(ctx_map={workspace_id: object()})
+    app = build_test_app(ctx_map={workspace_id: SimpleNamespace(workfile_path=None, link_status=lambda: "unlinked")})
 
     with app.test_client() as client:
         response = client.get(f"/workspace/{workspace_id}")
@@ -64,7 +67,7 @@ def test_workspace_shell_returns_404_for_unknown_workspace():
 
 def test_workspace_static_asset_route_serves_loader_for_known_workspace():
     workspace_id = "ws_abc12345"
-    app = build_test_app(ctx_map={workspace_id: object()})
+    app = build_test_app(ctx_map={workspace_id: SimpleNamespace(workfile_path=None, link_status=lambda: "unlinked")})
 
     with app.test_client() as client:
         response = client.get(f"/workspace/{workspace_id}/static/app.js")
@@ -86,19 +89,19 @@ def test_workspace_static_asset_route_rejects_unknown_workspace():
     assert data['error'] == 'Workspace not found'
 
 
-def test_workspace_shell_can_lazy_register_from_workfile_query(monkeypatch):
-    workfile_path = "/tmp/example.graphml"
-    workspace_id = compute_workspace_id(workfile_path)
+def test_existing_workfile_bookmark_redirects_to_canonical_workspace(tmp_path):
+    workfile_path = tmp_path / "example.graphml"
+    nx.write_graphml(nx.DiGraph(), workfile_path)
+    old_workspace_id = compute_workspace_id(str(workfile_path))
     app = build_test_app()
 
-    monkeypatch.setattr(routes.edit, "load_graph", lambda path: object())
-
-    monkeypatch.setattr("workforce.server.get_context", lambda ws_id: None)
-
-    with app.test_client() as client:
-        response = client.get(f"/workspace/{workspace_id}?workfile_path={workfile_path}")
-
-    assert response.status_code == 200
-    html = response.get_data(as_text=True)
-    assert f'window.__WORKSPACE_ID__ = "{workspace_id}"' in html
-    assert f'workfilePath: "{workfile_path}"' in html
+    try:
+        with app.test_client() as client:
+            response = client.get(
+                f"/workspace/{old_workspace_id}", query_string={"workfile_path": str(workfile_path)}
+            )
+            assert response.status_code == 302
+            assert "/workspace/~" in response.location
+            assert get_context(str(workfile_path)) is not None
+    finally:
+        destroy_context(str(workfile_path))

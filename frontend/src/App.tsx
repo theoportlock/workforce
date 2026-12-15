@@ -538,6 +538,7 @@ function AppContent() {
   const [edges, setEdges, onEdgesChange] = useEdgesState(initial.edges);
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string; edgeId?: string } | null>(null);
+  const [linkStatus, setLinkStatus] = useState(window.workforceLaunchContext?.linkStatus);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [currentPath, setCurrentPath] = useState<string | undefined>();
   const [selectedNodeLog, setSelectedNodeLog] = useState<string>();
@@ -832,8 +833,8 @@ function AppContent() {
     []
   );
 
-  const handleSelectWorkspace = useCallback((id: string) => {
-    window.location.href = `/workspace/${id}`;
+  const handleSelectWorkspace = useCallback((url: string) => {
+    window.location.href = url;
   }, []);
 
   const applyGraphUpdate = useCallback(
@@ -899,9 +900,11 @@ function AppContent() {
 
     const onGraphUpdate = (payload: GraphUpdatePayload) => {
       console.log('[App] Received graph_update:', payload);
+      if (payload.link_status) setLinkStatus(payload.link_status);
       applyGraphUpdate(payload);
     };
     const onInitialState = (payload: BackendNodeLinkGraph) => {
+      if (payload.link_status) setLinkStatus(payload.link_status);
       console.log('[App] Received initial_state:', JSON.stringify(payload));
       const adapted = adaptBackendGraph(payload);
       console.log('[App] Adapted nodes:', adapted.nodes.length, 'edges:', adapted.edges.length);
@@ -1319,6 +1322,9 @@ function AppContent() {
 
 
         </div>
+        {linkStatus === 'broken' && (
+          <span role="status" style={{ color: '#f87171', fontSize: 12 }}>Broken workfile link</span>
+        )}
         <span style={{ fontSize: 12, color: '#94a3b8' }}>{statusMessage || 'Double click to add • Drag • Connect • Right click • Multi-select'}</span>
       </header>
 
