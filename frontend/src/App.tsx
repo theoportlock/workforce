@@ -567,7 +567,10 @@ function AppContent() {
     try {
       const graph = await bridgeCall<BackendNodeLinkGraph & { graph?: { wrapper?: string } }>('getGraph');
       const adapted = adaptBackendGraph(graph);
-      setNodes(adapted.nodes);
+      setNodes((existing) => {
+        const selected = new Set(existing.filter((node) => node.selected).map((node) => node.id));
+        return adapted.nodes.map((node) => ({ ...node, selected: selected.has(node.id) }));
+      });
       setEdges(adapted.edges);
       if (graph.graph?.wrapper) {
         setWrapper(graph.graph.wrapper);
@@ -928,7 +931,8 @@ function AppContent() {
   const handleStopRuns = useCallback(async () => {
     try {
       await opQueueRef.current.flush();
-      const result = await bridgeCall<{ killed: number; errors: string[] }>('stopRuns', { nodes: selectedNodeIds });
+      const selection = selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
+      const result = await bridgeCall<{ killed: number; errors: string[] }>('stopRuns', selection);
       setStatusMessage(result.errors.length ? result.errors.join(', ') : `Stopped ${result.killed} subprocesses.`);
     } catch (error) {
       setStatusMessage(`Stop failed: ${error instanceof Error ? error.message : 'unknown error'}`);
@@ -953,7 +957,8 @@ function AppContent() {
         });
       });
       setStatusMessage('Execution requested.');
-      await bridgeCall('runWorkflow', { nodes: selectedNodeIds, socketio_sid: subscription.id });
+      const selection = selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
+      await bridgeCall('runWorkflow', { ...selection, socketio_sid: subscription.id });
     } catch (error) {
       if (subscription) {
         runSockets.current.delete(subscription);
@@ -995,21 +1000,27 @@ function AppContent() {
   useEffect(() => {
     if (isHomeView || isEditingWrapper) return;
 
-    const onClearShortcut = (event: globalThis.KeyboardEvent) => {
+    const shortcuts = new Map([
+      ['r', handleRunWorkflow],
+      ['s', handleStopRuns],
+      ['c', handleClearStatus]
+    ]);
+    const onWorkspaceShortcut = (event: globalThis.KeyboardEvent) => {
+      const action = shortcuts.get(event.key.toLowerCase());
       if (
-        event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.repeat
+        !action || event.defaultPrevented || event.repeat
         || event.ctrlKey || event.metaKey || event.altKey
       ) return;
       if (event.target instanceof HTMLElement && (
         event.target.isContentEditable || event.target.closest('input, textarea, select')
       )) return;
       event.preventDefault();
-      void handleClearStatus();
+      void action();
     };
 
-    window.addEventListener('keydown', onClearShortcut);
-    return () => window.removeEventListener('keydown', onClearShortcut);
-  }, [handleClearStatus, isHomeView, isEditingWrapper]);
+    window.addEventListener('keydown', onWorkspaceShortcut);
+    return () => window.removeEventListener('keydown', onWorkspaceShortcut);
+  }, [handleClearStatus, handleRunWorkflow, handleStopRuns, isHomeView, isEditingWrapper]);
 
   const handleOpenNodeWorkfiles = useCallback(async () => {
     if (!selectedNodeIds[0]) return;
@@ -1219,6 +1230,8 @@ function AppContent() {
             </button>
             <button
               onClick={() => void handleRunWorkflow()}
+              title="Run selected nodes or the whole workspace (R)"
+              aria-keyshortcuts="R"
               style={{
                 background: '#334155',
                 border: 'none',
@@ -1234,6 +1247,8 @@ function AppContent() {
             </button>
             <button
               onClick={() => void handleStopRuns()}
+              title="Stop selected nodes or the whole workspace (S)"
+              aria-keyshortcuts="S"
               style={{
                 background: '#334155',
                 border: 'none',
@@ -1343,10 +1358,6 @@ function AppContent() {
             }}
             onKeyDown={(event) => {
               if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-              if (event.key === 'r' || event.key === 'R') {
-                event.preventDefault();
-                void handleRunWorkflow();
-              }
               switch (event.key.toLowerCase()) {
                 case 'd':
                   event.preventDefault();

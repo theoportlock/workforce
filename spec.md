@@ -290,6 +290,7 @@ Space commands manage individual workspace contents and state.
 | Shift + right-click drag | Draw a non-blocking edge. |
 | Double-click or right-click an edge | Change its type. |
 | `r` | Run the selected subgraph, or the whole graph when nothing is selected. |
+| `s` | Stop running subprocesses for the selected nodes, or all running subprocesses in the workspace when nothing is selected. |
 | `d` | Delete selected nodes. |
 | `w` | Edit the graph wrapper. |
 | `e` | Edit the selected node. |
