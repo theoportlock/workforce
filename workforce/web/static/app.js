@@ -31,7 +31,7 @@
   const appendScript = (src) => {
     const script = document.createElement('script');
     script.src = src;
-    script.defer = true;
+    script.type = 'module';
     document.body.appendChild(script);
   };
 

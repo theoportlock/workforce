@@ -109,15 +109,34 @@ def register_routes(app):
         if g.workspace_id is not None:
             request.view_args["workspace_id"] = g.workspace_id
 
+    def frontend_shell(filename, static_url, globals_):
+        from jinja2.utils import htmlsafe_json_dumps
+
+        with open(frontend_file(filename), encoding="utf-8") as shell:
+            html = shell.read()
+        for attribute in ("src", "href"):
+            html = html.replace(f'{attribute}="/assets/', f'{attribute}="{static_url}/assets/')
+        html = html.replace('href="/favicon.svg"', f'href="{static_url}/favicon.svg"')
+        bootstrap = "".join(
+            f"window.{key} = {htmlsafe_json_dumps(value)};"
+            for key, value in globals_.items()
+        )
+        html = html.replace("</head>", f"<script>{bootstrap}</script></head>", 1)
+        return current_app.response_class(html, mimetype="text/html")
+
+    @app.get("/frontend/<path:asset_path>")
+    def home_static_asset(asset_path):
+        return send_from_directory(os.path.dirname(frontend_file("home.html")), asset_path)
+
     @app.get("/")
     def server_home():
-        from flask import render_template
-
         items = [
             workspaces.describe(ctx, request.host_url)
             for ctx in workspaces.contexts() if ctx.source_path is None
         ]
-        return render_template("index.html", items=items, on_demand="WORKFORCE_LAST_REQUEST" in app.config)
+        return frontend_shell("home.html", "/frontend", {
+            "workforceHome": {"items": items, "onDemand": "WORKFORCE_LAST_REQUEST" in app.config},
+        })
 
     @app.get("/workspaces")
     def list_workspaces():
@@ -511,47 +530,17 @@ def register_routes(app):
             raise workspaces.WorkspaceError("Workspace not found", 404)
 
         base_path = f"/workspace/{workspace_url_segment(workspace_id)}"
-        html_path = frontend_file("index.html")
-        with open(html_path, "r", encoding="utf-8") as f:
-            html = f.read()
-
-        html = html.replace(
-            '<script src="./static/app.js"></script>',
-            f'<script src="{base_path}/static/app.js"></script>',
-            1,
-        )
-
-        # Support Vite-built index shells that emit absolute /assets/* URLs.
-        html = html.replace(
-            'src="/assets/', f'src="{base_path}/static/assets/'
-        )
-        html = html.replace(
-            'href="/assets/', f'href="{base_path}/static/assets/'
-        )
-        html = html.replace('href="/favicon.svg"', f'href="{base_path}/static/favicon.svg"')
-
-        from jinja2.utils import htmlsafe_json_dumps
-
         context = {
             "workspaceId": workspace_id,
             "baseUrl": base_path,
             "workfilePath": ctx.workfile_path,
             "linkStatus": ctx.link_status(),
         }
-        bootstrap_script = (
-            "<script>"
-            f"window.__WORKSPACE_ID__ = {htmlsafe_json_dumps(workspace_id)};"
-            f"window.__WORKSPACE_BASE_URL__ = {htmlsafe_json_dumps(base_path)};"
-            f"window.workforceLaunchContext = {htmlsafe_json_dumps(context)};"
-            "</script>"
-        )
-
-        if "</head>" in html:
-            html = html.replace("</head>", f"{bootstrap_script}</head>", 1)
-        else:
-            html = f"{bootstrap_script}{html}"
-
-        return current_app.response_class(html, mimetype="text/html")
+        return frontend_shell("index.html", f"{base_path}/static", {
+            "__WORKSPACE_ID__": workspace_id,
+            "__WORKSPACE_BASE_URL__": base_path,
+            "workforceLaunchContext": context,
+        })
 
     @app.get("/workspace/<workspace_id>/")
     def workspace_shell_trailing_slash(workspace_id):

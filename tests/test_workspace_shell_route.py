@@ -1,3 +1,5 @@
+import re
+
 from workforce import workfile
 
 from flask import Flask, g, request
@@ -107,3 +109,19 @@ def test_existing_workfile_bookmark_redirects_to_canonical_workspace(tmp_path):
             assert get_context(str(workfile_path)) is not None
     finally:
         destroy_context(str(workfile_path))
+
+def test_home_shell_serves_its_own_assets_and_on_demand_setting():
+    app = build_test_app()
+    with app.test_client() as client:
+        html = client.get("/").get_data(as_text=True)
+        assert "window.workforceHome =" in html
+        assert '"onDemand": false' in html
+        assert "window.workforceLaunchContext" not in html
+        assets = re.findall(r'(?:src|href)="([^"]+)"', html)
+        assert any("/assets/home-" in path and path.endswith(".js") for path in assets)
+        assert any(path.endswith(".css") for path in assets)
+        for path in assets:
+            assert path.startswith("/frontend/")
+            assert client.get(path).status_code == 200
+        app.config["WORKFORCE_LAST_REQUEST"] = 0
+        assert b'"onDemand": true' in client.get("/").data

@@ -37,6 +37,11 @@ def test_wheel_contains_static_index_html_and_assets(tmp_path):
         members = set(zf.namelist())
 
     assert "workforce/web/static/index.html" in members
+    assert "workforce/web/static/home.html" in members
+    assert "workforce/web/static/favicon.svg" in members
+    for asset in Path("workforce/web/static/assets").iterdir():
+        if asset.is_file():
+            assert asset.as_posix() in members
     assert "workforce/web/static/app.js" in members
     assert "workforce/web/static/assets/manifest.json" in members
     assert any(name.startswith("workforce/web/static/assets/index-") and name.endswith(".js") for name in members)

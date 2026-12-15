@@ -50,13 +50,12 @@ where = ["."]
 [tool.setuptools.package-data]
 "workforce.web" = [
   "static/*.html",
+  "static/*.svg",
+  "static/assets/*.json",
   "static/**/*.html",
   "static/**/*.css",
   "static/**/*.js",
   "static/assets/**/*"
-]
-"workforce.server" = [
-  "templates/*.html"
 ]
 
 [tool.black]
