@@ -4,6 +4,8 @@ import time
 from urllib.parse import urlsplit
 
 import networkx as nx
+
+from workforce import workfile
 import pytest
 import requests
 import socketio
@@ -12,14 +14,14 @@ from workforce import utils
 
 
 @pytest.fixture(scope="module")
-def server_url():
+def server_url(network_server):
     return utils.resolve_server()
 
 
 @pytest.fixture
 def temp_workfile(tmp_path):
-    path = tmp_path / "work file.graphml"
-    nx.write_graphml(nx.DiGraph(), path)
+    path = tmp_path / "work file.wf"
+    workfile.save(nx.DiGraph(), path)
     return str(path)
 
 
@@ -47,7 +49,7 @@ def test_server_accessible(server_url):
 
 
 def test_registration_reuses_canonical_link(server_url, temp_workfile, tmp_path):
-    alias = tmp_path / "alias.graphml"
+    alias = tmp_path / "alias.wf"
     alias.symlink_to(temp_workfile)
     workspace = utils.register_workspace(server_url, str(alias))
     try:
@@ -80,16 +82,16 @@ def test_workspace_survives_its_last_client_disconnect(server_url, temp_workfile
 
 
 def test_multiple_workspace_graphs_stay_isolated(server_url, temp_workfile, tmp_path):
-    second_path = tmp_path / "second.graphml"
-    nx.write_graphml(nx.DiGraph(), second_path)
+    second_path = tmp_path / "second.wf"
+    workfile.save(nx.DiGraph(), second_path)
     first = utils.register_workspace(server_url, temp_workfile)
     second = utils.register_workspace(server_url, str(second_path))
     try:
         response = requests.post(
             f'{first["url"]}/add-node', json={"label": "isolated", "status": ""}, timeout=3
         )
-        assert response.status_code == 202
-        assert wait_for_node(first["url"], "isolated")["status"] == ""
+        assert response.status_code == 200
+        assert wait_for_node(first["url"], "isolated")["status"] == "idle"
         assert requests.get(f'{second["url"]}/get-graph', timeout=3).json()["nodes"] == []
         utils.remove_workspace(server_url, first["workspace_id"])
         assert first["workspace_id"] not in registered_workspaces(server_url)
@@ -108,10 +110,10 @@ def test_graph_mutations_persist_across_unload_and_reload(server_url, temp_workf
             json={"label": "Persistent Node", "x": 10, "y": 20, "status": ""},
             timeout=3,
         )
-        assert response.status_code == 202
+        assert response.status_code == 200
         node = wait_for_node(workspace["url"], "Persistent Node")
         utils.remove_workspace(server_url, workspace["workspace_id"])
-        assert node["id"] in nx.read_graphml(temp_workfile)
+        assert node["id"] in workfile.load(temp_workfile)
         assert utils.register_workspace(server_url, temp_workfile)["url"] == workspace["url"]
         assert wait_for_node(workspace["url"], "Persistent Node")["id"] == node["id"]
     finally:

@@ -1,0 +1,369 @@
+"""Workspace-local selection scheduling and subprocess execution."""
+
+import os
+import shlex
+import signal
+import subprocess
+import threading
+from dataclasses import dataclass, field
+
+import networkx as nx
+
+from workforce.server.events import Event
+
+@dataclass(frozen=True)
+class ExecutionSettings:
+    wrapper: str | None
+    outer_wrapper: str | None
+    environment: dict[str, str]
+    directory: str | None = None
+
+    def command(self, command):
+        if self.wrapper is None:
+            wrapped = f"bash -c {shlex.quote(command)}"
+        else:
+            wrapped = self.wrapper.replace("{}", command)
+        return self.outer_wrapper.replace("{}", wrapped) if self.outer_wrapper is not None else wrapped
+
+
+@dataclass(eq=False)
+class Subprocess:
+    node: str
+    process: subprocess.Popen | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    cancelled: bool = False
+    settled: bool = False
+
+    def stop(self):
+        with self.lock:
+            self.cancelled = True
+            if self.process and not self.settled:
+                try:
+                    if os.name == "posix":
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    else:
+                        self.process.kill()
+                except ProcessLookupError:
+                    pass
+
+
+@dataclass(eq=False)
+class Selection:
+    nodes: set[str]
+    retry: set[str]
+    sid: str | None
+    output: str | None
+    failed: dict[str, str] = field(default_factory=dict)
+    output_count: int = 0
+
+    @property
+    def eligible(self):
+        return self.nodes.difference(self.failed)
+
+
+def select_nodes(graph, filters, *, running=False):
+    from workforce.server.workspaces import WorkspaceError
+
+    keys = [key for key in ("nodes", "group", "until", "from") if filters.get(key) is not None]
+    if not keys:
+        return set(graph)
+    if len(keys) != 1 or (running and keys[0] not in {"nodes", "group"}):
+        raise WorkspaceError("Choose one selection option", 400)
+    key = keys[0]
+    value = filters[key]
+    if key == "group":
+        groups = graph.graph.get("groups", {})
+        if not isinstance(value, str) or value not in groups:
+            raise WorkspaceError(f"Unknown group: {value}", 400)
+        return set(groups[value])
+    seeds = [value] if key == "until" else value
+    if not isinstance(seeds, list) or not all(isinstance(node, str) for node in seeds):
+        raise WorkspaceError(f"{key} requires node IDs", 400)
+    if not seeds:
+        if key == "nodes":
+            return set(graph)
+        raise WorkspaceError(f"{key} requires at least one node ID", 400)
+    unknown = next((node for node in seeds if node not in graph), None)
+    if unknown is not None:
+        raise WorkspaceError(f"Unknown node: {unknown}", 400)
+    selected = set(seeds)
+    if key in {"from", "until"}:
+        expand = nx.ancestors if key == "until" else nx.descendants
+        for node in seeds:
+            selected.update(expand(graph, node))
+    return selected
+
+
+class Scheduler:
+    """All scheduler state is owned by the context's serialized worker."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.selections = []
+        self.settings = {}
+        self.processes = set()
+        self.current = {}
+        self.ready_edges = set()
+
+    @property
+    def graph(self):
+        return self.ctx.cached_graph
+
+    def admit(self, nodes, settings, *, sid=None, output=None, force=False):
+        from workforce.server.workspaces import WorkspaceError
+
+        if sid and any(selection.sid == sid for selection in self.selections):
+            raise WorkspaceError("This subscription already has an active request", 409)
+        statuses = {node: self.graph.nodes[node]["status"] for node in nodes}
+        active = any(node in self.current or status == "ready" for node, status in statuses.items())
+        waiting = {node for node, status in statuses.items() if status == "idle"}
+        failed = {node for node, status in statuses.items() if status == "fail"}
+        selection = Selection(nodes, failed, sid, output)
+        seeds = self._retry_seeds(selection)
+        roots = self._roots(waiting)
+        if (waiting or failed) and not (active or seeds or roots or force):
+            raise WorkspaceError("Selection has no usable entry point", 400)
+
+        self.selections.append(selection)
+        for node in nodes:
+            self.settings.setdefault(node, settings)
+        for node in waiting:
+            self._status(node, "ready")
+        for source, target, attrs in self.graph.subgraph(nodes).edges(data=True):
+            if (attrs["edge_type"] == "blocking" and target in waiting
+                    and statuses[source] == "ran" and source not in self.current):
+                self.ready_edges.add(attrs["id"])
+
+        if force:
+            for node in nodes - self.current.keys():
+                self._dispatch(node, self._enabled())
+        elif active:
+            self.ctx.persist_graph()
+            self.ctx.publish_readiness()
+            return
+        else:
+            if seeds:
+                self._start_retries(selection, seeds)
+            else:
+                enabled = self._enabled()
+                for node in roots:
+                    self._dispatch(node, enabled)
+        self.advance()
+
+    def _status(self, node, status):
+        self.graph.nodes[node]["status"] = status
+        self.ctx.events.emit(Event("NODE_STATUS", {"node_id": node, "status": status}))
+
+    def _enabled(self):
+        membership = [selection.eligible for selection in self.selections]
+        return {
+            (source, target): attrs
+            for source, target, attrs in self.graph.edges(data=True)
+            if any(source in nodes and target in nodes for nodes in membership)
+        }
+
+    def _roots(self, waiting):
+        return [node for node, degree in self.graph.subgraph(waiting).in_degree() if degree == 0]
+
+    def _retry_seeds(self, selection):
+        graph = self.graph.subgraph(selection.eligible)
+        failed = {
+            node for node in selection.retry
+            if node in graph and graph.nodes[node]["status"] == "fail" and node not in self.current
+        }
+        return [node for node in graph if node in failed and not (nx.ancestors(graph, node) & failed)]
+
+    def _start_retries(self, selection, seeds):
+        graph = self.graph.subgraph(selection.eligible)
+        downstream = set().union(*(nx.descendants(graph, seed) for seed in seeds))
+        reset = downstream - self.current.keys() - set(seeds)
+        for node in reset:
+            self._status(node, "ready")
+        selection.retry.difference_update(reset.union(seeds))
+        enabled = self._enabled()
+        for node in seeds:
+            self._dispatch(node, enabled)
+
+    def _dispatch(self, node, enabled):
+        if node in self.current:
+            return
+        for edge in self.graph.in_edges(node):
+            if edge in enabled:
+                self.ready_edges.discard(enabled[edge]["id"])
+        task = Subprocess(node)
+        self.current[node] = task
+        self.processes.add(task)
+        self._status(node, "run")
+        settings = self.settings[node]
+        command = settings.command(self.graph.nodes[node].get("command", ""))
+        worker = threading.Thread(target=self._execute, args=(task, command, settings), daemon=True)
+        try:
+            worker.start()
+        except RuntimeError as error:
+            self.ctx.post(lambda message=str(error): self.complete(task, 1, "", message))
+
+    def _execute(self, task, command, settings):
+        try:
+            with task.lock:
+                if not task.cancelled:
+                    task.process = subprocess.Popen(
+                        command, shell=True, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        encoding="utf-8", errors="replace", env={**os.environ, **settings.environment},
+                        cwd=settings.directory,
+                        start_new_session=os.name == "posix",
+                    )
+            if task.process is None:
+                self.ctx.post(lambda: self.complete(task, -9, "", "Execution stopped"))
+                return
+            self.ctx.post(lambda: self.started(task))
+            stdout, stderr = task.process.communicate()
+            code = task.process.returncode
+        except (OSError, ValueError) as error:
+            code, stdout, stderr = 1, "", str(error)
+        finally:
+            with task.lock:
+                task.settled = True
+        self.ctx.post(lambda: self.complete(task, code, stdout, stderr))
+
+    def started(self, task):
+        if self.current.get(task.node) is task:
+            self._status(task.node, "running")
+            self.ctx.persist_graph()
+
+    def complete(self, task, code, stdout, stderr):
+        self.processes.discard(task)
+        node = task.node
+        if self.current.get(node) is not task:
+            return
+        del self.current[node]
+        attrs = self.graph.nodes[node]
+        attrs.pop("log", None)
+        attrs.update(errcode=code, stdout=stdout, stderr=stderr)
+        self._status(node, "ran" if code == 0 else "fail")
+        self.ctx.events.emit(Event("NODE_OUTPUT", {
+            "node_id": node, "errcode": code, "stdout": stdout, "stderr": stderr,
+        }))
+        enabled = self._enabled()
+        if code == 0:
+            self.ready_edges.update(attrs["id"] for (source, _), attrs in enabled.items() if source == node)
+        else:
+            self._propagate_failure(node, enabled)
+        self.advance()
+
+    def _propagate_failure(self, node, enabled):
+        dependency = nx.DiGraph()
+        dependency.add_node(node)
+        dependency.add_edges_from(enabled)
+        skipped = {
+            target for target in nx.descendants(dependency, node)
+            if self.graph.nodes[target]["status"] == "ready" and target not in self.current
+        }
+        for target in skipped:
+            self._status(target, "idle")
+        self.ready_edges.difference_update(
+            attrs["id"] for (_, target), attrs in enabled.items() if target in skipped
+        )
+        for selection in self.selections:
+            if node in selection.nodes:
+                selection.failed.setdefault(node, "failed")
+            for target in selection.nodes.intersection(skipped):
+                selection.failed.setdefault(target, "skipped after upstream failure")
+
+    def edited(self, removed):
+        for node in removed:
+            self.current.pop(node, None)
+            self.settings.pop(node, None)
+            for selection in self.selections:
+                if node in selection.nodes:
+                    selection.nodes.remove(node)
+                    selection.failed[node] = "removed during execution"
+        self.advance()
+
+    def set_manual_status(self, node, value):
+        previous = self.graph.nodes[node]["status"]
+        self._status(node, value)
+        if node in self.current:
+            return
+        if value == "fail":
+            self._propagate_failure(node, self._enabled())
+        elif value == "idle" or (value == "ran" and previous != "ran"):
+            for selection in self.selections:
+                if node in selection.nodes:
+                    selection.failed.setdefault(node, "status changed before execution")
+
+    def _activate(self, enabled):
+        self.ready_edges.intersection_update(attrs["id"] for attrs in enabled.values())
+        for node in self.settings:
+            if node in self.current or self.graph.nodes[node]["status"] not in {"ready", "ran"}:
+                continue
+            incoming = [enabled[edge] for edge in self.graph.in_edges(node) if edge in enabled]
+            if any(edge["id"] in self.ready_edges for edge in incoming) and all(
+                edge["edge_type"] != "blocking" or edge["id"] in self.ready_edges for edge in incoming
+            ):
+                self._dispatch(node, enabled)
+
+    def advance(self):
+        """Consume activations, give deferred entry points a chance, then settle callers."""
+        enabled = self._enabled()
+        self._activate(enabled)
+        dependency = nx.DiGraph()
+        dependency.add_nodes_from(self.settings)
+        dependency.add_edges_from(enabled)
+        finished = []
+        for selection in tuple(self.selections):
+            live = selection.eligible
+            if live.intersection(self.current):
+                continue
+            waiting = {node for node in live if self.graph.nodes[node]["status"] == "ready"}
+            failed = {node for node in live if self.graph.nodes[node]["status"] == "fail"}
+            if any(nx.ancestors(dependency, node).intersection(self.current) for node in waiting | failed):
+                continue
+            if seeds := self._retry_seeds(selection):
+                self._start_retries(selection, seeds)
+                continue
+            # Defer only entry points with no current prerequisite in this selection.
+            # Nodes skipped by failure have already been removed from its eligibility.
+            # Pending arrivals on a feedback edge are considered before this fallback.
+            if roots := self._roots(waiting):
+                for node in roots:
+                    # A ready node with an enabled unsatisfied blocking prerequisite
+                    # outside the waiting set cannot be used as a deferred entry.
+                    if all(
+                        edge["edge_type"] != "blocking" or edge["id"] in self.ready_edges
+                        for endpoint in self.graph.in_edges(node) if (edge := enabled.get(endpoint))
+                    ):
+                        self._dispatch(node, enabled)
+                if live.intersection(self.current):
+                    continue
+            for node in waiting | failed:
+                selection.failed.setdefault(node, "blocked")
+            for node in live - waiting - failed:
+                if self.graph.nodes[node]["status"] != "ran":
+                    selection.failed.setdefault(node, "did not complete")
+            finished.append(selection)
+
+        for selection in finished:
+            self.selections.remove(selection)
+        remaining = set().union(*(selection.eligible for selection in self.selections))
+        for node in self.settings.keys() - remaining:
+            if node not in self.current and self.graph.nodes[node]["status"] == "ready":
+                self._status(node, "idle")
+            del self.settings[node]
+        self.ready_edges.intersection_update(attrs["id"] for attrs in self._enabled().values())
+        self.ctx.persist_graph()
+        self.ctx.publish_readiness()
+        for selection in finished:
+            self.ctx.finish(selection)
+
+    def stop(self, nodes):
+        stopped = []
+        errors = []
+        for node, task in self.current.items():
+            if node in nodes:
+                try:
+                    task.stop()
+                    stopped.append(node)
+                except OSError as error:
+                    errors.append(f"{node}: {error}")
+        return {"killed": len(stopped), "stopped_nodes": stopped, "errors": errors}

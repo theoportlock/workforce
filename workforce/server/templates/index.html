@@ -223,6 +223,12 @@
       </ul>
     </div>
     <script>
+      {% if on_demand %}
+      const keepAlive = window.setInterval(() => {
+        fetch('/workspaces', { method: 'HEAD' }).catch(() => {});
+      }, 4000);
+      window.addEventListener('pagehide', () => window.clearInterval(keepAlive), { once: true });
+      {% endif %}
       async function workspaceRequest(url, options) {
         try {
           const response = await fetch(url, options);
@@ -237,7 +243,7 @@
       }
 
       function addWorkspace(create) {
-        const path = prompt(create ? 'Path for the new GraphML workfile:' : 'Path to an existing GraphML workfile:');
+        const path = prompt(create ? 'Path for the new YAML workfile:' : 'Path to an existing YAML workfile:');
         if (path) {
           workspaceRequest(create ? '/workspace/new' : '/workspace/register', {
             method: 'POST',
@@ -275,7 +281,7 @@
 
       function saveAs(btn) {
         const item = btn.closest('.workspace-item');
-        const newPath = prompt('Path to save the GraphML workfile:');
+        const newPath = prompt('Path to save the YAML workfile:');
         if (newPath) {
           workspaceRequest(`${item.dataset.url}/save-as`, {
             method: 'POST',

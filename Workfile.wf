@@ -1,0 +1,78 @@
+#!/usr/bin/env workforce
+name: Workfile
+wrapper: bash -c "sleep 2; cd ~/workforce; {}"
+nodes:
+  a8059ffe-420a-458d-8e8e-268c9c1421e8:
+    command: echo hello > hello.txt
+    pos:
+      x: 293.8928968148841
+      y: 70.61770492321578
+    status: ran
+  cf7bb102-eb38-442a-bbdf-6a688802514a:
+    command: touch example.txt
+    pos:
+      x: 116.86627982824456
+      y: 163.07120216639103
+    status: ran
+  db544d08-ecf3-4c3b-85dd-048a7a211bd8:
+    command: |-
+      cat hello.txt world.txt \
+        > example.txt
+    pos:
+      x: 452.83733006574585
+      y: 153.9033181688782
+    status: ran
+  3955c2d4-4d4d-4f5b-8d95-133a2bedd081:
+    command: echo world > world.txt
+    pos:
+      x: 292.68205359418744
+      y: 244.14120049776454
+    status: ran
+  node-1797366347765-bdpid:
+    command: ls
+    pos:
+      x: 387.74929083590604
+      y: 5.446162818819687
+    status: ran
+  node-1797366356478-a4c0o:
+    command: |-
+      ls
+      sleep 5
+    pos:
+      x: 585.4169391639555
+      y: -25.473916249255097
+    status: ran
+  node-1797366435895-gd99f:
+    command: sleep 5
+    pos:
+      x: 472.2273640040389
+      y: -86.76193011633191
+    status: fail
+    errcode: -9
+    stdout: ''
+    stderr: ''
+edges:
+  8757fc4f-08a5-4aca-92d8-51088e9cca6e:
+    source: a8059ffe-420a-458d-8e8e-268c9c1421e8
+    target: db544d08-ecf3-4c3b-85dd-048a7a211bd8
+    type: blocking
+  c6713d58-2ffb-4dda-805f-3199f030aaf3:
+    source: cf7bb102-eb38-442a-bbdf-6a688802514a
+    target: 3955c2d4-4d4d-4f5b-8d95-133a2bedd081
+    type: blocking
+  d6c15a98-c006-43ee-8a91-264b0b71703f:
+    source: cf7bb102-eb38-442a-bbdf-6a688802514a
+    target: a8059ffe-420a-458d-8e8e-268c9c1421e8
+    type: blocking
+  283c8d25-9a5f-4eaf-a793-200044920a44:
+    source: 3955c2d4-4d4d-4f5b-8d95-133a2bedd081
+    target: db544d08-ecf3-4c3b-85dd-048a7a211bd8
+    type: blocking
+  d4ae39b9-553a-44bf-bbed-1d58e570764c:
+    source: node-1797366347765-bdpid
+    target: node-1797366356478-a4c0o
+    type: blocking
+groups:
+  first_two:
+  - a8059ffe-420a-458d-8e8e-268c9c1421e8
+  - cf7bb102-eb38-442a-bbdf-6a688802514a

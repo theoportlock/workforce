@@ -1,3 +1,5 @@
+from workforce import workfile
+
 from flask import Flask, g, request
 from types import SimpleNamespace
 
@@ -90,8 +92,8 @@ def test_workspace_static_asset_route_rejects_unknown_workspace():
 
 
 def test_existing_workfile_bookmark_redirects_to_canonical_workspace(tmp_path):
-    workfile_path = tmp_path / "example.graphml"
-    nx.write_graphml(nx.DiGraph(), workfile_path)
+    workfile_path = tmp_path / "example.wf"
+    workfile.save(nx.DiGraph(), workfile_path)
     old_workspace_id = compute_workspace_id(str(workfile_path))
     app = build_test_app()
 

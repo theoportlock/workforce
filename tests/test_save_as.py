@@ -1,314 +1,43 @@
-"""
-Test suite for Save As functionality.
-
-Tests cover:
-- Save As endpoint validation
-- Active run blocking
-- Workspace switching
-- File path handling
-- Error scenarios
-"""
-
-import pytest
-import os
-import tempfile
-import time
-import networkx as nx
-from unittest.mock import Mock, patch
-from workforce.edit import graph as edit
-from workforce.server.context import ServerContext
-from workforce.server.queue import start_graph_worker
-from workforce.server import routes
-from workforce import utils
-from flask import Flask, g, request
-import queue as std_queue
+from conftest import gate, wait_for
+from workforce import workfile
 
 
-@pytest.fixture
-def temp_workfiles():
-    """Create temporary workfiles for testing."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        original_file = os.path.join(tmpdir, "original.wf")
-        new_file = os.path.join(tmpdir, "new_file.wf")
-        
-        # Create a simple graph in the original file
-        G = nx.DiGraph()
-        G.add_node("node1", label="echo 'test'", x=100, y=100, status="ran")
-        G.add_node("node2", label="echo 'test2'", x=200, y=200, status="")
-        G.add_edge("node1", "node2")
-        G.graph["wrapper"] = "{}"
-        edit.save_graph(G, original_file)
-        
-        yield original_file, new_file
-
-
-@pytest.fixture
-def test_app():
-    """Create a test Flask app with routes registered."""
-    app = Flask(__name__)
-    app.config['TESTING'] = True
-    routes.register_routes(app)
-
-    @app.before_request
-    def _inject_test_ctx():
-        # Allow tests to inject contexts per workspace ID without touching server internals
-        ctx_map = getattr(app, "test_ctx_map", {})
-        if request.path.startswith("/workspace/"):
-            parts = request.path.strip("/").split("/")
-            if len(parts) >= 2:
-                ws_id = parts[1]
-                g.ctx = ctx_map.get(ws_id)
-                g.workspace_id = ws_id
-    
-    return app
-
-
-@pytest.fixture
-def mock_context(temp_workfiles):
-    """Create a mock ServerContext for testing."""
-    original_file, _ = temp_workfiles
-    workspace_id = utils.compute_workspace_id(original_file)
-    
-    ctx = ServerContext(
-        workspace_id=workspace_id,
-        workfile_path=original_file,
-        server_cache_dir=tempfile.mkdtemp(),
-        mod_queue=std_queue.Queue(),
-        socketio=Mock(),
+def test_save_as_preserves_state_and_linked_id(workflow, tmp_path):
+    graph = workflow(
+        {"A": {"command": "echo A", "status": "ran", "errcode": 0}, "B": "echo B"}, [("A", "B")],
+        wrapper="{}", groups={"both": ["A", "B"]},
     )
-    
-    # Start worker thread
-    start_graph_worker(ctx)
-    
-    yield ctx
-    
-    # Cleanup
-    ctx.mod_queue.put(None)  # Signal worker to stop
-    if ctx.worker_thread and ctx.worker_thread.is_alive():
-        ctx.worker_thread.join(timeout=2)
+    destination = tmp_path / "saved.wf"
+    response = graph.edit("save-as", new_path=str(destination))
+    assert response.status_code == 200
+    assert response.json["new_workspace_id"] == graph.ctx.workspace_id
+    assert graph.ctx.workfile_path == str(destination)
+    saved = workfile.load(destination)
+    assert saved.nodes["A"]["errcode"] == 0
+    assert saved.nodes["B"]["status"] == "idle"
+    assert saved.graph["groups"] == {"both": ("A", "B")}
+    assert saved.graph["wrapper"] == "{}"
 
 
-def test_save_as_basic(test_app, mock_context, temp_workfiles):
-    """Test basic save-as functionality."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    with test_app.test_client() as client:
-        response = client.post(
-            f"/workspace/{mock_context.workspace_id}/save-as",
-            json={"new_path": new_file},
-            headers={"Content-Type": "application/json"}
-        )
-        
-        assert response.status_code == 200
-        data = response.get_json()
-        assert data["status"] == "saved"
-        assert data["new_path"] == new_file
-        assert "new_workspace_id" in data
-        assert "new_base_url" in data
-        
-        # Verify new file exists
-        assert os.path.exists(new_file)
-        
-        # Verify graph content was preserved
-        G_original = edit.load_graph(original_file)
-        G_new = edit.load_graph(new_file)
-        
-        assert G_original.nodes["node1"]["label"] == G_new.nodes["node1"]["label"]
-        assert G_original.nodes["node1"]["status"] == G_new.nodes["node1"]["status"]
-        assert G_original.nodes["node2"]["label"] == G_new.nodes["node2"]["label"]
-        assert G_original.graph["wrapper"] == G_new.graph["wrapper"]
+def test_save_as_while_running_relinks_future_execution_writes(workflow, tmp_path):
+    graph = workflow({"A": gate("done") + "; echo A"})
+    runner = graph.subscribe()
+    assert graph.run(runner).status_code == 202
+    wait_for(lambda: graph.status("A") == "running")
+    destination = tmp_path / "saved.wf"
+    assert graph.edit("save-as", new_path=str(destination)).status_code == 200
+    assert workfile.load(destination).nodes["A"]["status"] == "running"
+    (tmp_path / "done").touch()
+    assert runner.result()["ok"]
+    assert workfile.load(destination).nodes["A"]["stdout"] == "A\n"
+    assert workfile.load(graph.path).nodes["A"]["status"] == "running"
 
 
-def test_save_as_preserves_statuses(test_app, mock_context, temp_workfiles):
-    """Test that save-as preserves node execution statuses."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    # Add more nodes with various statuses
-    G = edit.load_graph(original_file)
-    G.add_node("node3", label="echo 'test3'", x=300, y=300, status="fail")
-    G.add_node("node4", label="echo 'test4'", x=400, y=400, status="running")
-    edit.save_graph(G, original_file)
-    
-    with test_app.test_client() as client:
-        response = client.post(
-            f"/workspace/{mock_context.workspace_id}/save-as",
-            json={"new_path": new_file}
-        )
-        
-        assert response.status_code == 200
-        
-        # Verify all statuses preserved
-        G_new = edit.load_graph(new_file)
-        assert G_new.nodes["node1"]["status"] == "ran"
-        assert G_new.nodes["node2"]["status"] == ""
-        assert G_new.nodes["node3"]["status"] == "fail"
-        assert G_new.nodes["node4"]["status"] == "running"
-
-
-def test_save_as_blocked_during_active_run(test_app, mock_context, temp_workfiles):
-    """Test that save-as is blocked when there are active runs."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    # Simulate an active run
-    run_id = "test_run_123"
-    mock_context.active_runs[run_id] = {"nodes": {"node1", "node2"}, "subset_only": False}
-    
-    with test_app.test_client() as client:
-        response = client.post(
-            f"/workspace/{mock_context.workspace_id}/save-as",
-            json={"new_path": new_file}
-        )
-        
-        assert response.status_code == 409  # Conflict
-        data = response.get_json()
-        assert "error" in data
-        assert "Cannot save during active workflow execution" in data["error"]
-        
-        # Verify new file was NOT created
-        assert not os.path.exists(new_file)
-
-
-def test_save_as_missing_new_path(test_app, mock_context, temp_workfiles):
-    """Test that save-as requires new_path parameter."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    with test_app.test_client() as client:
-        # Request without new_path
-        response = client.post(
-            f"/workspace/{mock_context.workspace_id}/save-as",
-            json={}
-        )
-        
-        assert response.status_code == 400  # Bad Request
-        data = response.get_json()
-        assert "error" in data
-        assert "new_path required" in data["error"]
-
-
-def test_save_as_workspace_not_found(test_app):
-    """Test save-as with non-existent workspace."""
-    test_app.test_ctx_map = {}
-    with test_app.test_client() as client:
-        response = client.post(
-            "/workspace/ws_nonexistent/save-as",
-            json={"new_path": "/tmp/test.wf"}
-        )
-        
-        assert response.status_code == 404
-        data = response.get_json()
-        assert "error" in data
-        assert "Workspace not found" in data["error"]
-
-
-def test_save_as_preserves_workspace_id(test_app, mock_context, temp_workfiles):
-    """Test that saving links the same workspace to a new path."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    with test_app.test_client() as client:
-        response = client.post(
-            f"/workspace/{mock_context.workspace_id}/save-as",
-            json={"new_path": new_file}
-        )
-        
-        assert response.status_code == 200
-        data = response.get_json()
-        
-        assert data["new_workspace_id"] == mock_context.workspace_id
-        assert data["new_base_url"] == f"http://localhost/workspace/{mock_context.workspace_id}"
-        assert mock_context.workfile_path == new_file
-
-
-def test_save_as_absolute_path_handling(test_app, mock_context, temp_workfiles):
-    """Test that save-as handles relative paths by converting to absolute."""
-    original_file, new_file = temp_workfiles
-    test_app.test_ctx_map = {mock_context.workspace_id: mock_context}
-    
-    # Use a temp directory for the relative path test
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Change to temp directory so relative path is created there
-        original_cwd = os.getcwd()
-        try:
-            os.chdir(tmpdir)
-            relative_path = "test_relative_save.wf"
-            expected_absolute = os.path.abspath(relative_path)
-            
-            with test_app.test_client() as client:
-                response = client.post(
-                    f"/workspace/{mock_context.workspace_id}/save-as",
-                    json={"new_path": relative_path}
-                )
-                
-                assert response.status_code == 200
-                data = response.get_json()
-                
-                # Verify the returned path is absolute
-                assert os.path.isabs(data["new_path"])
-                assert data["new_path"] == expected_absolute
-        finally:
-            # Restore original working directory
-            os.chdir(original_cwd)
-
-
-def test_save_as_concurrent_workspaces(test_app, temp_workfiles):
-    """Test save-as doesn't affect other workspaces."""
-    original_file1, new_file1 = temp_workfiles
-    
-    # Create second workspace
-    with tempfile.TemporaryDirectory() as tmpdir2:
-        original_file2 = os.path.join(tmpdir2, "other.wf")
-        G2 = nx.DiGraph()
-        G2.add_node("other_node", label="echo 'other'", x=100, y=100)
-        edit.save_graph(G2, original_file2)
-        
-        workspace_id1 = utils.compute_workspace_id(original_file1)
-        workspace_id2 = utils.compute_workspace_id(original_file2)
-        
-        ctx1 = ServerContext(
-            workspace_id=workspace_id1,
-            workfile_path=original_file1,
-            server_cache_dir=tempfile.mkdtemp(),
-            mod_queue=std_queue.Queue(),
-            socketio=Mock(),
-        )
-        
-        ctx2 = ServerContext(
-            workspace_id=workspace_id2,
-            workfile_path=original_file2,
-            server_cache_dir=tempfile.mkdtemp(),
-            mod_queue=std_queue.Queue(),
-            socketio=Mock(),
-        )
-        
-        start_graph_worker(ctx1)
-        start_graph_worker(ctx2)
-
-        try:
-            test_app.test_ctx_map = {workspace_id1: ctx1, workspace_id2: ctx2}
-            with test_app.test_client() as client:
-                response = client.post(
-                    f"/workspace/{workspace_id1}/save-as",
-                    json={"new_path": new_file1}
-                )
-                assert response.status_code == 200
-
-            # Verify workspace 2 is unaffected
-            assert ctx2.workfile_path == original_file2
-            G2_check = edit.load_graph(original_file2)
-            assert "other_node" in G2_check.nodes
-
-        finally:
-            # Cleanup
-            ctx1.mod_queue.put(None)
-            ctx2.mod_queue.put(None)
-            for ctx in [ctx1, ctx2]:
-                if ctx.worker_thread and ctx.worker_thread.is_alive():
-                    ctx.worker_thread.join(timeout=2)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def test_save_validation_and_other_workspace(workflow, tmp_path):
+    graph = workflow({"A": "echo A"})
+    other = workflow({"B": "echo B"}, name="other")
+    assert graph.edit("save-as").status_code == 400
+    assert graph.edit("save-as", new_path=str(other.path)).status_code == 409
+    assert graph.edit("save-as", new_path=str(tmp_path / "missing" / "workfile.wf")).status_code == 400
+    assert graph.ctx.workfile_path == str(graph.path)
+    assert set(workfile.load(other.path)) == {"B"}

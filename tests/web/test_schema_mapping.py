@@ -1,53 +1,49 @@
 import networkx as nx
+import pytest
 
-from workforce.edit import graph as edit_graph
-
-
-def test_json_graphml_roundtrip_preserves_command_prefix_suffix_and_status(temp_graph_file):
-    graph = nx.DiGraph()
-    graph.graph["wrapper"] = "python -c '{}'"
-
-    graph.add_node(
-        "n1",
-        label="echo hello",
-        command="echo hello",
-        prefix="set -e",
-        suffix="echo done",
-        status="running",
-        x="10",
-        y="20",
-    )
-    graph.add_node("n2", label="echo bye", status="ran", x="30", y="40")
-    graph.add_edge("n1", "n2", id="e1", edge_type="non-blocking", status="fail")
-
-    payload = nx.node_link_data(graph, edges="links")
-    restored_graph = nx.node_link_graph(payload, edges="links")
-    edit_graph.save_graph(restored_graph, temp_graph_file)
-
-    loaded = edit_graph.load_graph(temp_graph_file)
-
-    assert loaded.nodes["n1"]["command"] == "echo hello"
-    assert loaded.nodes["n1"]["prefix"] == "set -e"
-    assert loaded.nodes["n1"]["suffix"] == "echo done"
-    assert loaded.nodes["n1"]["status"] == "running"
-    assert loaded.nodes["n2"]["status"] == "ran"
-    assert loaded["n1"]["n2"]["edge_type"] == "non-blocking"
-    assert loaded["n1"]["n2"]["status"] == "fail"
+from workforce import workfile
 
 
-def test_edge_type_normalization_and_status_persistence(temp_graph_file):
-    graph = nx.DiGraph()
-    graph.add_node("a", label="A")
-    graph.add_node("b", label="B")
-    edit_graph.save_graph(graph, temp_graph_file)
+def test_yaml_roundtrip_preserves_commands_groups_and_results(tmp_path):
+    graph = nx.DiGraph(name="example", wrapper="{}", groups={"both": ["A", "B"]})
+    graph.add_node("A", command="printf 'one\\n'\nprintf 'two\\n'\n", status="ran", errcode=0,
+                   x=10, y=20, stdout="one\ntwo\n", pid=999)
+    graph.add_node("B", command="true", status="running")
+    graph.add_edge("A", "B", id="edge", edge_type="non-blocking", ready=True)
+    path = tmp_path / "example.wf"
+    workfile.save(graph, path)
+    assert path.read_text().startswith("#!/usr/bin/env workforce\n")
+    restored = workfile.load(path)
+    assert restored.nodes["A"]["command"] == graph.nodes["A"]["command"]
+    assert restored.nodes["A"]["errcode"] == 0
+    assert restored.nodes["A"]["stdout"] == "one\ntwo\n"
+    assert "pid" not in restored.nodes["A"]
+    assert restored["A"]["B"] == {"id": "edge", "edge_type": "non-blocking"}
+    assert restored.graph["groups"] == {"both": ("A", "B")}
 
-    result = edit_graph.add_edge_to_graph(temp_graph_file, "a", "b", edge_type="non_blocking")
-    edge_id = result["edge_id"]
 
-    status_result = edit_graph.edit_status_in_graph(temp_graph_file, "edge", edge_id, "ran")
+def test_convert_uses_legacy_command_source_and_never_overwrites(tmp_path):
+    source = tmp_path / "workflow-legacy.wf"
+    an_export = nx.DiGraph(wrapper="cd /work &&")
+    an_export.add_node("A", label="echo A", command="old executed wrapper", error_code="0", pid="99")
+    an_export.add_node("B", label="echo B")
+    an_export.add_edge("A", "B", id="e1", edge_type="non_blocking")
+    nx.write_graphml(an_export, source)
+    original = source.read_bytes()
+    destination = tmp_path / "workflow.wf"
+    workfile.convert_graphml(source, destination)
+    graph = workfile.load(destination)
+    assert graph.nodes["A"]["command"] == "echo A"
+    assert graph.nodes["A"]["errcode"] == 0
+    assert graph["A"]["B"]["edge_type"] == "non-blocking"
+    assert graph.graph["wrapper"] == "cd /work && {}"
+    with pytest.raises(FileExistsError):
+        workfile.convert_graphml(source, destination)
+    assert source.read_bytes() == original
 
-    loaded = edit_graph.load_graph(temp_graph_file)
 
-    assert status_result == {"status": "updated"}
-    assert loaded["a"]["b"]["edge_type"] == "non-blocking"
-    assert loaded["a"]["b"]["status"] == "ran"
+def test_duplicate_yaml_node_id_is_rejected(tmp_path):
+    path = tmp_path / "workflow.wf"
+    path.write_text("nodes:\n  A: {command: true}\n  A: {command: false}\n")
+    with pytest.raises(workfile.WorkfileError, match="Duplicate"):
+        workfile.load(path)

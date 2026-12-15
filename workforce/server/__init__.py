@@ -149,7 +149,7 @@ def get_bind_info() -> tuple[str | None, int | None]:
 
 
 def get_or_create_context(
-    workspace_id: str, workfile_path: str | None, *, graph=None, autounload=False
+    workspace_id: str, workfile_path: str | None, *, graph=None, autounload=False, source_path=None
 ) -> ServerContext:
     """Publish an initialized workspace and start its worker exactly once."""
     from workforce import edit
@@ -160,28 +160,30 @@ def get_or_create_context(
         if graph is None:
             graph = edit.load_graph(workfile_path)
 
+        from workforce.workfile import RESULT_FIELDS
+
         for _, attrs in graph.nodes(data=True):
-            attrs.pop("pid", None)
-            if attrs.get("status") == "running":
-                attrs["status"] = "fail"
-            elif attrs.get("status") in ("ready", "run"):
-                attrs["status"] = ""
-        for _, _, attrs in graph.edges(data=True):
-            if attrs.get("status") in ("ready", "to_run"):
-                attrs["status"] = ""
+            status = attrs.get("status") or "idle"
+            if source_path is not None:
+                status = "idle"
+                for field in RESULT_FIELDS:
+                    attrs.pop(field, None)
+            elif status == "running":
+                status = "fail"
+            elif status in ("ready", "run"):
+                status = "idle"
+            attrs["status"] = status
 
         _, socketio = get_app()
         ctx = ServerContext(
             workspace_id=workspace_id,
             workfile_path=workfile_path,
-            server_cache_dir=_cache_root(),
             mod_queue=std_queue.Queue(),
             socketio=socketio,
             cached_graph=graph,
             autounload=autounload,
-            managed=True,
+            source_path=source_path,
         )
-        server_sockets.register_event_handlers(ctx)
         start_graph_worker(ctx)
         _contexts[workspace_id] = ctx
         return ctx
@@ -192,13 +194,19 @@ def destroy_context(workspace_id: str, *, expected=None):
     ctx = get_context(workspace_id)
     if ctx is None or (expected is not None and ctx is not expected):
         return
-    with ctx.state_lock, _contexts_lock:
+    with ctx.state_lock, ctx.submission_lock, _contexts_lock:
         if _contexts.get(workspace_id) is not ctx:
             return
         ctx.closing = True
+        for process in ctx.scheduler.processes:
+            try:
+                process.stop()
+            except OSError:
+                log.warning("Could not stop process for %s", ctx.workspace_id, exc_info=True)
         ctx.socketio.close_room(f"ws:{workspace_id}", namespace="/")
         del _contexts[workspace_id]
         ctx.mod_queue.put(None)
+        ctx.output_queue.put(None)
 
 
 def _cache_root() -> str:
@@ -315,9 +323,11 @@ def is_port_in_use(port: int, host: str = "0.0.0.0") -> bool:
 
 def _is_compatible_server(host: str, port: int) -> bool:
     """Check whether something listening on the port looks like a Workforce server."""
-    url = f"{utils.http_origin(host, port)}/workspaces"
+    probe = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    url = f"{utils.http_origin(probe, port)}/workspaces"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=1) as resp:
+        with opener.open(url, timeout=1) as resp:
             if resp.status != 200:
                 return False
             # Basic schema check
@@ -334,6 +344,8 @@ def start_server(
     host: str = "127.0.0.1",
     port: int = 5049,
     log_dir: str | None = None,
+    *,
+    on_demand: bool = False,
 ):
     """Start a local server at the requested address and port."""
 
@@ -367,13 +379,19 @@ def start_server(
 
     lock_acquired = True if skip_lock else _acquire_lock()
     if not lock_acquired:
+        if on_demand:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if _is_compatible_server(host, port):
+                    return
+                time.sleep(0.1)
         raise RuntimeError(
             "Another server start is in progress or server already running"
         )
 
     if background:
         try:
-            _launch_background_server(host, port, log_dir)
+            _launch_background_server(host, port, log_dir, on_demand=on_demand)
         finally:
             _release_lock()
         return
@@ -386,27 +404,33 @@ def start_server(
 
     listener = None
     old_signal_handler = None
+    listener_stopped = threading.Event()
 
     def terminate(_signum, _frame):
         raise KeyboardInterrupt
 
     try:
         _setup_logging(log_dir)
-        app, _ = get_app()
+        app, socketio = get_app()
         listener = make_server(host, port, app, threaded=True)
         app.config["WORKFORCE_SHUTDOWN"] = listener.shutdown
         _write_pid_file(host, port, os.getpid())
         if threading.current_thread() is threading.main_thread():
             old_signal_handler = signal.signal(signal.SIGTERM, terminate)
+        if on_demand:
+            app.config["WORKFORCE_LAST_REQUEST"] = time.monotonic()
+            _watch_idle_server(app, listener, socketio, listener_stopped)
         log.info("Starting Workforce server on %s", utils.http_origin(host, port))
         listener.serve_forever()
     except KeyboardInterrupt:
         log.info("Server interrupted")
     finally:
+        listener_stopped.set()
         if old_signal_handler is not None:
             signal.signal(signal.SIGTERM, old_signal_handler)
         if app is not None:
             app.config.pop("WORKFORCE_SHUTDOWN", None)
+            app.config.pop("WORKFORCE_LAST_REQUEST", None)
         if listener is not None:
             listener.server_close()
         for ctx in server_routes.workspaces.contexts():
@@ -419,7 +443,24 @@ def start_server(
         _release_lock()
 
 
-def _launch_background_server(host, port, log_dir):
+def _watch_idle_server(app, listener, socketio, stopped):
+    def watch():
+        idle_since = time.monotonic()
+        while not stopped.wait(1):
+            busy = bool(socketio.server.eio.sockets)
+            for ctx in server_routes.workspaces.contexts():
+                with ctx.state_lock:
+                    busy |= ctx.active() or bool(ctx.subscribers) or not ctx.mod_queue.empty()
+            if busy:
+                idle_since = time.monotonic()
+            elif time.monotonic() - max(idle_since, app.config.get("WORKFORCE_LAST_REQUEST", 0)) >= 10:
+                listener.shutdown()
+                return
+
+    threading.Thread(target=watch, daemon=True, name="workforce-idle-monitor").start()
+
+
+def _launch_background_server(host, port, log_dir, *, on_demand=False):
     endpoint = utils.http_origin(host, port)
     if _is_compatible_server(host, port):
         print(f"Server already running on {endpoint}")
@@ -437,6 +478,8 @@ def _launch_background_server(host, port, log_dir):
     command = [sys.executable, "-m", "workforce.server", "--host", host, "--port", str(port)]
     if log_dir:
         command.extend(("--log-dir", log_dir))
+    if on_demand:
+        command.append("--on-demand")
     print(f"Starting background server on {endpoint}")
     process = subprocess.Popen(
         command,
@@ -645,25 +688,6 @@ def list_servers(server_url: str | None = None):
                         print(f"    LAN:     http://{ip}:{bind_port}/workspace/{ws_id}")
                 else:
                     print(f"  URL:       http://{host}:{bind_port}/workspace/{ws_id}")
-
-                # Fetch detailed client IDs for this workspace
-                try:
-                    with urllib.request.urlopen(
-                        f"{base_url}/workspace/{ws_id}/clients", timeout=2
-                    ) as client_resp:
-                        client_data = json.loads(client_resp.read().decode("utf-8"))
-                        web_clients = [
-                            c.get("client_id") for c in client_data.get("web", [])
-                        ]
-                        runner_clients = [
-                            c.get("client_id") for c in client_data.get("runner", [])
-                        ]
-                        if web_clients:
-                            print(f"  Web Clients:    {', '.join(web_clients)}")
-                        if runner_clients:
-                            print(f"  Runner Clients: {', '.join(runner_clients)}")
-                except Exception:
-                    pass
 
             print("\n" + "=" * 80)
 

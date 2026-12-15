@@ -1,18 +1,20 @@
-import uuid
-import logging
 import os
-import signal
-import subprocess
-import sys
-import threading
-from flask import current_app, request, g, jsonify, send_from_directory
-from workforce import edit
-import networkx as nx
-from workforce.web import frontend_file
-from workforce.server import workspaces
-from workforce.utils import http_origin, workspace_id_from_segment, workspace_url_segment
+import re
+import shlex
+import time
+import uuid
 
-log = logging.getLogger(__name__)
+import networkx as nx
+from flask import current_app, g, jsonify, request, send_from_directory
+
+from workforce import edit, workfile
+from workforce.server import workspaces
+from workforce.server.execution import ExecutionSettings, select_nodes
+from workforce.server.sockets import claim_workspace, release_workspace
+from workforce.utils import http_origin, workspace_id_from_segment, workspace_url_segment
+from workforce.web import frontend_file
+
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
 def _json_object():
@@ -22,75 +24,68 @@ def _json_object():
     return data
 
 
-def serialize_graph_lightweight(G):
-    """Serialize graph excluding heavyweight attributes (logs, wrapper).
+def _node_ids(data):
+    ids = data.get("node_ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(node, str) for node in ids):
+        raise workspaces.WorkspaceError("node_ids must be a nonempty list of node IDs", 400)
+    return ids
 
-    Returns node-link format with only essential rendering data:
-    - nodes: id, label, x, y, status (excludes log, stdout, stderr, pid, etc.)
-    - links: source, target, id, status
-    - graph: empty dict (no wrapper)
-    """
-    data = nx.node_link_data(G, edges="links")
 
-    # Strip heavyweight attributes from nodes
-    heavyweight_attrs = {"log", "stdout", "stderr", "pid", "command", "error_code"}
-    for node in data.get("nodes", []):
-        for attr in heavyweight_attrs:
-            node.pop(attr, None)
+def _workspace():
+    if g.ctx is None:
+        raise workspaces.WorkspaceError("Workspace not found", 404)
+    return g.ctx
 
-    # Remove wrapper from graph metadata
-    data["graph"] = {}
 
+def serialize_graph_lightweight(graph, ready_edges=()):
+    data = nx.node_link_data(graph, edges="links")
+    data["graph"] = {
+        **graph.graph,
+        "wrapper": graph.graph.get("wrapper", workfile.DEFAULT_WRAPPER),
+    }
+    for node in data["nodes"]:
+        node["label"] = node.get("name", node.get("command", ""))
+        for field in workfile.RESULT_FIELDS:
+            node.pop(field, None)
+    for edge in data["links"]:
+        edge["ready"] = edge.get("id") in ready_edges
+        if edge["ready"]:
+            edge["status"] = "to_run"
     return data
 
 
-def disconnect_runner(ctx, run_id):
-    """Retire a legacy runner and settle any work it left in progress."""
-    from workforce.server.workspaces import maybe_autounload
-
-    with ctx.state_lock:
-        client = ctx.runner_clients.get(run_id)
-        if client is None:
-            return
-        if run_id in ctx.active_runs:
-            graph = ctx.snapshot()
-            for node_id, owner in list(ctx.active_node_run.items()):
-                attrs = graph.nodes.get(node_id, {})
-                if owner != run_id or attrs.get("status") not in ("run", "running"):
-                    continue
-                pid = str(attrs.get("pid", ""))
-                if client["server_runner"] and pid.isdigit() and int(pid) > 0:
-                    try:
-                        os.kill(int(pid), signal.SIGKILL)
-                    except OSError:
-                        log.debug("Could not stop runner process %s", pid, exc_info=True)
-                ctx.enqueue(edit.edit_status_in_graph, ctx.workfile_path, "node", node_id, "fail")
-        ctx.remove_runner_client(run_id)
-        maybe_autounload(ctx)
+def _settings(ctx, data, endpoint, output=None):
+    outer = data.get("wrapper")
+    if outer is not None and not isinstance(outer, str):
+        raise workspaces.WorkspaceError("Wrapper must be a string", 400)
+    env = data.get("environment", {})
+    if not isinstance(env, dict) or not all(
+        ENV_NAME.fullmatch(name) and isinstance(value, str) and "\0" not in value
+        for name, value in env.items()
+    ):
+        raise workspaces.WorkspaceError("Environment must map uppercase names to strings", 400)
+    environment = {**env, "WORKFORCE_URL": endpoint}
+    if output is not None:
+        environment["OUTPUT"] = output
+    path = ctx.workfile_path or ctx.source_path
+    directory = os.path.dirname(path) if path is not None else None
+    return ExecutionSettings(
+        ctx.cached_graph.graph.get("wrapper"), outer, environment,
+        directory if directory and os.path.isdir(directory) else None,
+    )
 
 
-def _spawn_runner_for_workspace(ctx, workspace_url, nodes, wrapper):
-    token = uuid.uuid4().hex
-    ctx.pending_runs.add(token)
-    cmd = [sys.executable, "-m", "workforce", "run", workspace_url, "--wrapper", wrapper]
-    if nodes:
-        cmd.extend(["--nodes", *nodes])
-    env = os.environ.copy()
-    env["WORKFORCE_RUN_RESERVATION"] = token
+def _subprocess_endpoint():
+    from workforce.server import get_bind_info
 
-    try:
-        process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-    except OSError:
-        ctx.pending_runs.remove(token)
-        raise
+    host, port = get_bind_info()
+    if host and port:
+        return http_origin({"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host), port)
+    return request.host_url.rstrip("/")
 
-    def release_reservation():
-        process.wait()
-        with ctx.state_lock:
-            ctx.pending_runs.discard(token)
-            workspaces.maybe_autounload(ctx)
 
-    threading.Thread(target=release_reservation, daemon=True).start()
+def _live_subscription(ctx, sid):
+    return isinstance(sid, str) and ctx.socketio.server.manager.is_connected(sid, "/")
 
 
 def register_routes(app):
@@ -106,6 +101,8 @@ def register_routes(app):
 
     @app.before_request
     def extract_workspace_id():
+        if "WORKFORCE_LAST_REQUEST" in app.config:
+            app.config["WORKFORCE_LAST_REQUEST"] = time.monotonic()
         segment = (request.view_args or {}).get("workspace_id")
         g.workspace_id = workspace_id_from_segment(segment) if segment is not None else None
         g.ctx = get_context(g.workspace_id) if g.workspace_id is not None else None
@@ -116,8 +113,11 @@ def register_routes(app):
     def server_home():
         from flask import render_template
 
-        items = [workspaces.describe(ctx, request.host_url) for ctx in workspaces.contexts()]
-        return render_template("index.html", items=items)
+        items = [
+            workspaces.describe(ctx, request.host_url)
+            for ctx in workspaces.contexts() if ctx.source_path is None
+        ]
+        return render_template("index.html", items=items, on_demand="WORKFORCE_LAST_REQUEST" in app.config)
 
     @app.get("/workspaces")
     def list_workspaces():
@@ -187,529 +187,306 @@ def register_routes(app):
 
         return jsonify(WORKSPACE_API)
 
-    @app.route("/workspace/<workspace_id>/get-graph", methods=["GET"])
+    def mutate(operation, *args, **kwargs):
+        ctx = _workspace()
+        return jsonify(workspaces.submit(ctx, lambda: ctx.mutate(operation, *args, **kwargs)))
+
+    @app.get("/workspace/<workspace_id>/get-graph")
     def get_graph(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        ctx = _workspace()
+        with ctx.state_lock:
+            data = serialize_graph_lightweight(ctx.cached_graph, ctx.scheduler.ready_edges)
+            return jsonify({**data, "link_status": ctx.link_status()})
 
-        G = ctx.snapshot()
-        data = nx.node_link_data(G, edges="links")
-
-        # Strip heavyweight attributes from nodes (logs)
-        heavyweight_attrs = {"log", "stdout", "stderr", "pid", "command", "error_code"}
-        for node in data.get("nodes", []):
-            for attr in heavyweight_attrs:
-                node.pop(attr, None)
-
-        # Include wrapper in initial load
-        data["graph"] = G.graph
-        data["graph"].setdefault("wrapper", "{}")
-        data["link_status"] = ctx.link_status()
-        return jsonify(data)
-
-    @app.route("/workspace/<workspace_id>/get-node-log/<node_id>", methods=["GET"])
+    @app.get("/workspace/<workspace_id>/get-node-log/<path:node_id>")
     def get_node_log(workspace_id, node_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        ctx = _workspace()
+        with ctx.state_lock:
+            attrs = ctx.cached_graph.nodes.get(node_id)
+            if attrs is None:
+                raise workspaces.WorkspaceError("Node not found", 404)
+            task = ctx.scheduler.current.get(node_id)
+            pid = task.process.pid if task and task.process else None
+            result = {key: attrs[key] for key in workfile.RESULT_FIELDS if key in attrs}
+            command = attrs.get("command", "")
+            log_text = (
+                f"COMMAND:\n{command}\n\nSTDOUT:\n{attrs.get('stdout', '')}"
+                f"\n\nSTDERR:\n{attrs.get('stderr', '')}\n\nPID:\n{pid or ''}"
+                f"\n\nExit code:\n{attrs.get('errcode', '')}"
+            )
+            return jsonify({
+                "node_id": node_id, "command": command, "status": attrs["status"], "pid": pid,
+                **result, "log": result.get("log", log_text),
+                "edges": [
+                    {"source": source, "target": target, **edge,
+                     "ready": edge["id"] in ctx.scheduler.ready_edges}
+                    for source, target, edge in ctx.cached_graph.edges(data=True)
+                    if node_id in (source, target)
+                ],
+            })
 
-        G = ctx.snapshot()
-        if node_id in G.nodes:
-            node = G.nodes[node_id]
-
-            # Check if node has new structured execution data
-            if any(
-                key in node
-                for key in ["command", "stdout", "stderr", "pid", "error_code"]
-            ):
-                command = node.get("command", "")
-                stdout = node.get("stdout", "")
-                stderr = node.get("stderr", "")
-                pid = node.get("pid", "")
-                error_code = node.get("error_code", "")
-
-                # Format as requested: COMMAND:\n... STDOUT:\n... STDERR:\n... PID:\n... Error code:\n...
-                log_text = f"COMMAND:\n{command}\n\nSTDOUT:\n{stdout}\n\nSTDERR:\n{stderr}\n\nPID:\n{pid}\n\nError code:\n{error_code}"
-                return jsonify({"log": log_text})
-
-            # Fallback to old log format if present
-            if "log" in node:
-                log_text = node.get("log", "[No log available for this node]")
-                return jsonify({"log": log_text})
-
-            return jsonify({"log": "[No log available for this node]"})
-        else:
-            return jsonify({"error": "Node not found"}), 404
-
-    @app.route("/workspace/<workspace_id>/add-node", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/add-node")
     def add_node(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-
-        data = request.get_json(force=True)
-        # Extract idempotency key from header or request data
-        idempotency_key = request.headers.get("X-Idempotency-Key") or data.get(
-            "idempotency_key"
+        data = _json_object()
+        return mutate(
+            edit.add_node_to_graph, data.get("label", ""), data.get("x"), data.get("y"),
+            command=data.get("command"), node_id=data.get("node_id"), after=data.get("after"),
+            idempotency_key=request.headers.get("X-Idempotency-Key") or data.get("idempotency_key"),
         )
-        result = ctx.enqueue(
-            edit.add_node_to_graph,
-            ctx.workfile_path,
-            data["label"],
-            data.get("x", 0),
-            data.get("y", 0),
-            data.get("status", ""),
-            data.get("command"),
-            idempotency_key=idempotency_key,
-        )
-        return jsonify(result), 202
 
-    @app.route("/workspace/<workspace_id>/remove-node", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/open-node-workfiles")
+    def open_node_workfiles(workspace_id):
+        ctx = _workspace()
+        node = _json_object().get("node_id")
+        if not isinstance(node, str):
+            raise workspaces.WorkspaceError("node_id must be a string", 400)
+        with ctx.state_lock:
+            attrs = ctx.cached_graph.nodes.get(node)
+            if attrs is None:
+                raise workspaces.WorkspaceError("Node not found", 404)
+            directory = os.path.dirname(ctx.workfile_path) if ctx.workfile_path else os.getcwd()
+            lexer = shlex.shlex(attrs["command"], posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            try:
+                paths = list(dict.fromkeys(token for token in lexer if token.endswith(".wf")))
+            except ValueError as error:
+                raise workspaces.WorkspaceError(str(error), 400) from error
+        if not paths:
+            raise workspaces.WorkspaceError("The node command has no literal .wf paths", 400)
+        opened = [
+            workspaces.register(os.path.join(directory, path), reuse=True)
+            for path in paths
+        ]
+        return jsonify({"workspaces": [
+            workspaces.describe(linked, request.host_url) for linked in opened
+        ]})
+
+    @app.post("/workspace/<workspace_id>/remove-node")
     def remove_node(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        data = _json_object()
+        if "node_id" in data and "node_ids" not in data:
+            data["node_ids"] = [data["node_id"]]
+        return mutate(edit.remove_nodes_from_graph, _node_ids(data))
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.remove_node_from_graph, ctx.workfile_path, data["node_id"]
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/add-edge", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/add-edge")
     def add_edge(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        data = _json_object()
+        return mutate(edit.add_edge_to_graph, data.get("source"), data.get("target"), data.get("edge_type"))
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.add_edge_to_graph,
-            ctx.workfile_path,
-            data["source"],
-            data["target"],
-            data.get("edge_type", "blocking"),
-        )
-        return jsonify(result), 202
+    def apply_edge_edit(operation, data, *args):
+        def change(graph):
+            endpoints = (data.get("source"), data.get("target"))
+            if "edge_id" in data:
+                endpoints = edit.edge_endpoints(graph, data["edge_id"])
+                if endpoints is None:
+                    return {"error": "Edge not found", "code": 404}
+            return operation(graph, *endpoints, *args)
 
-    @app.route("/workspace/<workspace_id>/edit-edge-type", methods=["POST"])
+        return mutate(change)
+
+    @app.post("/workspace/<workspace_id>/edit-edge-type")
     def edit_edge_type(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        data = _json_object()
+        return apply_edge_edit(edit.edit_edge_type_in_graph, data, data.get("edge_type"))
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.edit_edge_type_in_graph,
-            ctx.workfile_path,
-            data["source"],
-            data["target"],
-            data.get("edge_type", "blocking"),
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/remove-edge", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/remove-edge")
     def remove_edge(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        return apply_edge_edit(edit.remove_edge_from_graph, _json_object())
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.remove_edge_from_graph,
-            ctx.workfile_path,
-            data["source"],
-            data["target"],
-        )
-        return jsonify(result), 202
+    def change_status(updates):
+        ctx = _workspace()
+        endpoint = _subprocess_endpoint()
+        if not isinstance(updates, list) or not updates:
+            raise workspaces.WorkspaceError("updates must be a nonempty list", 400)
 
-    @app.route("/workspace/<workspace_id>/edit-status", methods=["POST"])
+        def apply():
+            graph = ctx.cached_graph
+            for update in updates:
+                if not isinstance(update, dict):
+                    raise workspaces.WorkspaceError("Invalid status update", 400)
+                kind, node = update.get("element_type"), update.get("element_id")
+                value = update.get("value", "idle")
+                if not isinstance(node, str) or not isinstance(value, str):
+                    raise workspaces.WorkspaceError("Invalid status update", 400)
+                if kind == "edge" and value in {"", "idle"} and edit.edge_endpoints(graph, node):
+                    continue
+                if kind != "node" or node not in graph:
+                    raise workspaces.WorkspaceError(f"Unknown {kind}: {node}", 404)
+                if value not in {"", "idle", "ran", "fail", "run"}:
+                    raise workspaces.WorkspaceError("Manual status must be idle, ran, fail, or run", 400)
+
+            for update in updates:
+                node, value = update["element_id"], update.get("value") or "idle"
+                if update["element_type"] == "edge":
+                    ctx.scheduler.ready_edges.discard(node)
+                elif value == "run":
+                    ctx.scheduler.admit({node}, _settings(ctx, {}, endpoint), force=True)
+                else:
+                    ctx.scheduler.set_manual_status(node, value)
+            ctx.scheduler.advance()
+            ctx.publish("graph_update", {
+                **serialize_graph_lightweight(graph, ctx.scheduler.ready_edges),
+                "op": "structure", "link_status": ctx.link_status(),
+            })
+            return {"status": "updated", "count": len(updates)}
+
+        return jsonify(workspaces.submit(ctx, apply))
+
+    @app.post("/workspace/<workspace_id>/edit-status")
     def edit_status(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        return change_status([_json_object()])
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue_status(
-            ctx.workfile_path,
-            data["element_type"],
-            data["element_id"],
-            data.get("value", ""),
-            data.get("run_id"),
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-statuses", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-statuses")
     def edit_statuses(workspace_id):
-        """Batch update statuses for multiple elements (nodes/edges)."""
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        return change_status(_json_object().get("updates"))
 
-        data = request.get_json(force=True)
-        updates = data.get("updates", [])
-
-        if not updates:
-            return jsonify({"error": "updates array required"}), 400
-
-        # Queue batch operation (no run tracking for batch clears)
-        result = ctx.enqueue(edit.edit_statuses_in_graph, ctx.workfile_path, updates)
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/remove-node-logs", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/remove-node-logs")
     def remove_node_logs(workspace_id):
-        """Remove execution logs from multiple nodes."""
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        return mutate(edit.remove_node_logs_in_graph, _node_ids(_json_object()))
 
-        data = request.get_json(force=True)
-        node_ids = data.get("node_ids", [])
-
-        if not node_ids:
-            return jsonify({"error": "node_ids array required"}), 400
-
-        result = ctx.enqueue(
-            edit.remove_node_logs_in_graph, ctx.workfile_path, node_ids
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-node-position", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-node-position")
     def edit_node_position(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        data = _json_object()
+        return mutate(edit.edit_node_positions_in_graph, [data], event="position")
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.edit_node_position_in_graph,
-            ctx.workfile_path,
-            data["node_id"],
-            data["x"],
-            data["y"],
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-node-positions", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-node-positions")
     def edit_node_positions(workspace_id):
-        """Batch update positions for multiple nodes."""
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        positions = _json_object().get("positions")
+        if not isinstance(positions, list) or not positions or not all(isinstance(p, dict) for p in positions):
+            raise workspaces.WorkspaceError("positions must be a nonempty list of objects", 400)
+        return mutate(edit.edit_node_positions_in_graph, positions, event="position")
 
-        data = request.get_json(force=True)
-        positions = data.get("positions", [])
-
-        if not positions:
-            return jsonify({"error": "positions array required"}), 400
-
-        result = ctx.enqueue(
-            edit.edit_node_positions_in_graph, ctx.workfile_path, positions
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-wrapper", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-wrapper")
     def edit_wrapper(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        return mutate(edit.edit_wrapper_in_graph, _json_object().get("wrapper"))
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.edit_wrapper_in_graph, ctx.workfile_path, data.get("wrapper")
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-node-label", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-node-label")
     def edit_node_label(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        data = _json_object()
+        return mutate(edit.edit_node_label_in_graph, data.get("node_id"), data.get("label"))
 
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.edit_node_label_in_graph,
-            ctx.workfile_path,
-            data["node_id"],
-            data["label"],
-        )
-        return jsonify(result), 202
-
-    @app.route("/workspace/<workspace_id>/edit-node-command", methods=["POST"])
+    @app.post("/workspace/<workspace_id>/edit-node-command")
     def edit_node_command(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-        data = request.get_json(force=True)
-        result = ctx.enqueue(
-            edit.edit_node_command_in_graph,
-            ctx.workfile_path,
-            data["node_id"],
-            data["command"],
-        )
-        return jsonify(result), 202
+        data = _json_object()
+        return mutate(edit.edit_node_command_in_graph, data.get("node_id"), data.get("command"))
 
-    @app.route("/workspace/<workspace_id>/list-nodes", methods=["GET"])
+    @app.get("/workspace/<workspace_id>/list-nodes")
     def list_nodes(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-        G = ctx.snapshot()
-        return jsonify({"nodes": [{"id": node_id, **attrs} for node_id, attrs in G.nodes(data=True)]})
+        graph = _workspace().snapshot()
+        return jsonify({"nodes": [{"id": node, **attrs} for node, attrs in graph.nodes(data=True)]})
 
-    @app.route("/workspace/<workspace_id>/list-edges", methods=["GET"])
+    @app.get("/workspace/<workspace_id>/list-edges")
     def list_edges(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-        G = ctx.snapshot()
-        return jsonify({"edges": [{"id": attrs.get("id", f"{source}->{target}"), "source": source, "target": target, **attrs} for source, target, attrs in G.edges(data=True)]})
+        graph = _workspace().snapshot()
+        return jsonify({"edges": [
+            {"source": source, "target": target, **attrs} for source, target, attrs in graph.edges(data=True)
+        ]})
 
-    @app.route("/workspace/<workspace_id>/save-node-log", methods=["POST"])
-    def save_node_log_api(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+    @app.get("/workspace/<workspace_id>/groups")
+    def list_groups(workspace_id):
+        graph = _workspace().snapshot()
+        groups = graph.graph.get("groups", {})
+        return jsonify({"groups": [
+            {"id": group_id, "nodes": nodes, "edges": [
+                attrs["id"] for _, _, attrs in graph.subgraph(nodes).edges(data=True)
+            ]}
+            for group_id, nodes in groups.items()
+        ]})
 
-        data = request.get_json(force=True)
+    @app.post("/workspace/<workspace_id>/groups")
+    def add_group(workspace_id):
+        data = _json_object()
+        return mutate(edit.add_group_to_graph, _node_ids(data), data.get("group_id"))
 
-        # Handle both old format (single "log" field) and new format (structured fields)
-        if "log" in data and len(data) == 2:  # Old format: node_id + log
-            # Backward compatibility: single log string
-            result = ctx.enqueue(
-                edit.save_node_log_in_graph,
-                ctx.workfile_path,
-                data["node_id"],
-                data["log"],
-            )
-        else:
-            # New format: structured execution data
-            result = ctx.enqueue(
-                edit.save_node_execution_data_in_graph,
-                ctx.workfile_path,
-                data.get("node_id"),
-                data.get("command", ""),
-                data.get("stdout", ""),
-                data.get("stderr", ""),
-                data.get("pid", ""),
-                data.get("error_code", ""),
-            )
-        return jsonify(result), 202
+    @app.delete("/workspace/<workspace_id>/groups/<path:group_id>")
+    def remove_group(workspace_id, group_id):
+        return mutate(edit.remove_group_from_graph, group_id)
 
     @app.post("/workspace/<workspace_id>/client-connect")
     def client_connect(workspace_id):
-        data = request.get_json(silent=True) or {}
+        data = _json_object()
         ctx = g.ctx
         if ctx is None:
             path = data.get("workfile_path")
             if not path or workspace_id != compute_workspace_id(path):
                 raise workspaces.WorkspaceError("Workspace not found", 404)
             ctx = workspaces.register(path, reuse=True)
-        client_type = (data.get("client_type") or "web").lower()
         return jsonify({
             "status": "connected",
+            "client_id": str(uuid.uuid4()),
+            "client_type": "web",
             "workspace_id": ctx.workspace_id,
             "url": workspaces.workspace_url(request.host_url, ctx.workspace_id),
-            "client_id": str(uuid.uuid4()) if client_type != "runner" else None,
-            "client_type": client_type,
         })
 
     @app.post("/workspace/<workspace_id>/client-disconnect")
     def client_disconnect(workspace_id):
-        data = request.get_json(silent=True) or {}
-        if g.ctx is not None and data.get("client_type") == "runner":
-            disconnect_runner(g.ctx, data.get("client_id"))
         return jsonify({"status": "disconnected", "workspace_id": workspace_id})
 
     @app.post("/workspace/<workspace_id>/run")
     def run_pipeline(workspace_id):
-        from workforce.server import get_bind_info
-
-        ctx = g.ctx
-        if ctx is None:
-            raise workspaces.WorkspaceError("Workspace not found", 404)
-        data = request.get_json(silent=True) or {}
-        selected_nodes = data.get("nodes") or []
-        if not isinstance(selected_nodes, list) or not all(isinstance(node, str) for node in selected_nodes):
-            raise workspaces.WorkspaceError("nodes must be a list of node IDs", 400)
-        socketio_sid = data.get("socketio_sid")
-        bind_host, bind_port = get_bind_info()
-        loopback_host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(bind_host, bind_host)
-        origin = http_origin(loopback_host, bind_port) if loopback_host and bind_port else request.host_url
-        workspace_url = workspaces.workspace_url(origin, ctx.workspace_id)
+        ctx = _workspace()
+        data = _json_object()
+        endpoint = _subprocess_endpoint()
 
         def admit():
-            graph = ctx.snapshot()
-            unknown = next((node_id for node_id in selected_nodes if node_id not in graph), None)
-            if unknown is not None:
-                raise workspaces.WorkspaceError(f"Unknown node: {unknown}", 400)
-            wrapper = data.get("wrapper")
-            if wrapper is None:
-                wrapper = graph.graph.get("wrapper", "{}")
-            selection = graph.subgraph(selected_nodes) if selected_nodes else graph
-            if edit.has_blocking_cycle(nx.DiGraph(selection)):
-                raise workspaces.WorkspaceError("Run blocked: blocking edges contain a cycle", 400)
-            if not socketio_sid:
-                try:
-                    _spawn_runner_for_workspace(ctx, workspace_url, selected_nodes, wrapper)
-                except OSError as error:
-                    raise workspaces.WorkspaceError(f"Could not start runner: {error}", 500) from error
-                return {"status": "runner_spawned", "workspace_id": ctx.workspace_id}, 202
+            sid = data.get("socketio_sid")
+            if sid is not None and (not _live_subscription(ctx, sid) or sid not in ctx.subscribers):
+                raise workspaces.WorkspaceError("Join the workspace before running it", 400)
+            if data.get("output") is not None:
+                raise workspaces.WorkspaceError("Output workfiles require direct execution", 400)
+            graph = ctx.cached_graph
+            ctx.scheduler.admit(select_nodes(graph, data), _settings(ctx, data, endpoint), sid=sid)
 
-            reservation = data.get("reservation")
-            server_runner = isinstance(reservation, str) and reservation in ctx.pending_runs
-            if server_runner:
-                ctx.pending_runs.remove(reservation)
-            roots = [node for node, degree in selection.in_degree() if degree == 0]
-            if selected_nodes:
-                start = roots or selected_nodes
-            else:
-                failed = [node for node, attrs in graph.nodes(data=True) if attrs.get("status") == "fail"]
-                start = failed or [node for node in roots if not graph.nodes[node].get("status")] or roots
-            if not start:
-                return {"status": "no nodes to start", "wrapper": wrapper}, 200
+        workspaces.submit(ctx, admit)
+        return jsonify({"status": "accepted"}), 202
 
-            run_id = uuid.uuid4().hex
-            ctx.add_runner_client(run_id, socketio_sid, server_runner)
-            ctx.active_runs[run_id] = {"nodes": set(selected_nodes), "subset_only": bool(selected_nodes)}
-            for node_id in start:
-                ctx.enqueue(edit.edit_status_in_graph, ctx.workfile_path, "node", node_id, "")
-                ctx.enqueue_status(ctx.workfile_path, "node", node_id, "run", run_id)
-            return {"status": "started", "run_id": run_id, "client_id": run_id, "wrapper": wrapper}, 202
+    @app.post("/workspace/detached/run")
+    def run_detached():
+        from workforce.server import destroy_context
 
-        result, status = workspaces.submit(ctx, admit)
-        return jsonify(result), status
+        data = _json_object()
+        output = data.get("output")
+        endpoint = _subprocess_endpoint()
+        sid = data.get("socketio_sid")
+        ctx = workspaces.detached(data.get("source"), output)
 
-    @app.route("/workspace/<workspace_id>/clients", methods=["GET"])
+        def admit():
+            graph = ctx.cached_graph
+            nodes = select_nodes(graph, data)
+            destination = workspaces.output_path(ctx.source_path, output) if output is not None else None
+            settings = _settings(ctx, data, endpoint, destination)
+            if not claim_workspace(ctx.socketio, sid, ctx.workspace_id):
+                raise workspaces.WorkspaceError("Connect a fresh result subscription before running", 400)
+            ctx.subscribers[sid] = ("runner", None)
+            ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
+
+        try:
+            workspaces.submit(ctx, admit)
+        except Exception:
+            if isinstance(sid, str):
+                release_workspace(ctx.socketio, sid, ctx.workspace_id)
+            destroy_context(ctx.workspace_id, expected=ctx)
+            raise
+        return jsonify({"status": "accepted", "workspace_id": ctx.workspace_id}), 202
+
+    @app.get("/workspace/<workspace_id>/clients")
     def list_clients(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
+        ctx = _workspace()
+        with ctx.state_lock:
+            return jsonify(ctx.client_summary)
 
-        runner = []
-        try:
-            G = ctx.snapshot()
-        except Exception:
-            G = None
-
-        for rid, meta in ctx.runner_clients.items():
-            nodes_total = len(
-                ctx.active_runs.get(rid, {}).get("nodes", set()) or []
-            ) or (len(G.nodes) if G else 0)
-            nodes_running = 0
-            nodes_failed = 0
-            if G:
-                for node_id, attrs in G.nodes(data=True):
-                    if ctx.active_node_run.get(node_id) != rid:
-                        continue
-                    if attrs.get("status") == "running":
-                        nodes_running += 1
-                    if attrs.get("status") == "fail":
-                        nodes_failed += 1
-            runner.append(
-                {
-                    "client_id": rid,
-                    "run_id": rid,
-                    "connected_at": meta.get("connected_at"),
-                    "socketio_sid": meta.get("socketio_sid"),
-                    "nodes_total": nodes_total,
-                    "nodes_running": nodes_running,
-                    "nodes_failed": nodes_failed,
-                }
-            )
-
-        return jsonify({"web": [], "runner": runner})
-
-
-    @app.route("/workspace/<workspace_id>/runs", methods=["GET"])
-    def list_runs(workspace_id):
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-
-        runs = []
-        try:
-            G = ctx.snapshot()
-        except Exception:
-            G = None
-
-        for rid, meta in ctx.active_runs.items():
-            nodes_scope = meta.get("nodes") or set()
-            subset_only = bool(meta.get("subset_only"))
-            nodes_running = 0
-            nodes_failed = 0
-            nodes_total = (
-                len(nodes_scope) if nodes_scope else (len(G.nodes) if G else 0)
-            )
-            if G:
-                for node_id, attrs in G.nodes(data=True):
-                    if nodes_scope and node_id not in nodes_scope:
-                        continue
-                    if (
-                        ctx.active_node_run.get(node_id) not in (None, rid)
-                        and ctx.active_node_run.get(node_id) != rid
-                    ):
-                        continue
-                    if attrs.get("status") == "running":
-                        nodes_running += 1
-                    if attrs.get("status") == "fail":
-                        nodes_failed += 1
-            runs.append(
-                {
-                    "run_id": rid,
-                    "subset_only": subset_only,
-                    "nodes_total": nodes_total,
-                    "nodes_running": nodes_running,
-                    "nodes_failed": nodes_failed,
-                }
-            )
-
-        return jsonify({"runs": runs})
-
-    @app.route("/workspace/<workspace_id>/stop", methods=["POST"])
-    def stop_runs(workspace_id):
-        """Stop all active runs: kill running processes and mark nodes as failed."""
-        ctx = g.ctx
-        if not ctx:
-            return jsonify({"error": "Workspace not found"}), 404
-        try:
-            G = ctx.snapshot()
-            running_nodes = []
-            killed = 0
-            errors = []
-
-            # Attempt to kill processes for nodes marked as running
-            for node_id, attrs in G.nodes(data=True):
-                if attrs.get("status") == "running":
-                    running_nodes.append(node_id)
-                    pid_raw = attrs.get("pid", "")
-                    pid_str = str(pid_raw).strip() if pid_raw is not None else ""
-                    owner = ctx.active_node_run.get(node_id)
-                    client = ctx.runner_clients.get(owner, {})
-                    if client.get("server_runner") and pid_str.isdigit() and int(pid_str) > 0:
-                        try:
-                            os.kill(int(pid_str), signal.SIGKILL)
-                            killed += 1
-                        except Exception as e:
-                            errors.append(f"{node_id}:{pid_str}:{e}")
-
-            # Mark all running nodes as failed (enqueue through worker)
-            # This will prevent edge propagation since failed nodes don't mark outgoing edges
-            for node_id in running_nodes:
-                # Get the run_id for this node if it's being tracked
-                run_id = ctx.active_node_run.get(node_id)
-                ctx.enqueue_status(ctx.workfile_path, "node", node_id, "fail", run_id)
-
-            log.info(
-                f"Stop runs: killed {killed} processes, stopped {len(running_nodes)} nodes"
-            )
-            return jsonify(
-                {"killed": killed, "errors": errors, "stopped_nodes": running_nodes}
-            ), 200
-        except Exception as e:
-            log.exception("Error in /stop endpoint")
-            return jsonify({"error": str(e)}), 500
+    @app.post("/workspace/<workspace_id>/stop")
+    def stop_nodes(workspace_id):
+        ctx = _workspace()
+        data = request.get_json(silent=True)
+        if data is None:
+            data = {}
+        elif not isinstance(data, dict):
+            raise workspaces.WorkspaceError("Expected a JSON object", 400)
+        return jsonify(workspaces.submit(ctx, lambda: ctx.scheduler.stop(
+            select_nodes(ctx.cached_graph, data, running=True)
+        )))
 
     @app.delete("/workspace/<workspace_id>")
     def delete_workspace(workspace_id):
@@ -724,7 +501,7 @@ def register_routes(app):
             raise workspaces.WorkspaceError("Invalid workspace ID format", 404)
         ctx = g.ctx
         if ctx is None:
-            # Older browser bookmarks can still declare a linked GraphML file.
+            # Older browser bookmarks can still declare a linked workfile.
             path = request.args.get("workfile_path")
             if path and compute_workspace_id(path) == workspace_id:
                 ctx = workspaces.register(path, reuse=True)

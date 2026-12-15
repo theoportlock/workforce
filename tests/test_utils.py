@@ -5,7 +5,7 @@ from workforce.utils import ensure_workfile
 
 
 def test_ensure_workfile_with_explicit_path(tmp_path):
-    target = tmp_path / "custom.wf.graphml"
+    target = tmp_path / "custom.wf"
     result = ensure_workfile(str(target))
     assert os.path.abspath(target) == result
 
@@ -28,5 +28,5 @@ def test_ensure_workfile_creates_temp_when_missing(monkeypatch, tmp_path):
     assert result.startswith(tempfile.gettempdir())
     basename = os.path.basename(result)
     assert basename.startswith("workforce_tmp_")
-    assert basename.endswith(".wf.graphml")
+    assert basename.endswith(".wf")
     assert not os.path.exists(result)

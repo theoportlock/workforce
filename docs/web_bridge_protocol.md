@@ -87,7 +87,7 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `updateNodePosition` → `POST /workspace/<id>/edit-node-position`
 - `updateNodePositions` → `POST /workspace/<id>/edit-node-positions`
 - `updateNodeLabel` → `POST /workspace/<id>/edit-node-label`
-- `updateNodeCommand` → `POST /workspace/<id>/edit-node-label` (`command` mapped to `label`)
+- `updateNodeCommand` → `POST /workspace/<id>/edit-node-command`
 - `updateWrapper` → `POST /workspace/<id>/edit-wrapper`
 - `runWorkflow` → `POST /workspace/<id>/run`
 - `getNodeLog` → `GET /workspace/<id>/get-node-log/<node_id>`
@@ -96,6 +96,15 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `openWorkflow` → `POST /workspace/register`
 - `openWorkflowDialog` → returns `BridgeProtocolError` in web mode (`"unsupported in web mode; client must provide path"`)
 - `stopRuns` → `POST /workspace/<id>/stop`
+- `addGroup` → `POST /workspace/<id>/groups`
+- `removeGroup` → `DELETE /workspace/<id>/groups/<group_id>`
+- `openNodeWorkfiles` → `POST /workspace/<id>/open-node-workfiles`
+
+A run action joins the workspace with its own Socket.IO subscription and
+submits its `socketio_sid` with `runWorkflow`. Each `node_output` event for that
+caller includes a sequence number, node ID, exit code, stdout, and stderr.
+The final `run_complete` event includes `ok`, any node failures, and the
+number of output events emitted for that subscription.
 
 ## Browser-driven file selection
 

@@ -89,12 +89,14 @@ class WebBridge:
             "removeNode": self._remove_node,
             "addEdge": self._add_edge,
             "removeEdge": self._remove_edge,
+            "editEdgeType": self._edit_edge_type,
             "updateNodePosition": self._update_node_position,
             "updateNodePositions": self._update_node_positions,
             "updateNodeLabel": self._update_node_label,
             "updateNodeCommand": self._update_node_command,
             "updateStatus": self._update_status,
             "updateStatuses": self._update_statuses,
+            "removeNodeLogs": self._remove_node_logs,
             "updateWrapper": self._update_wrapper,
             "runWorkflow": self._run_workflow,
             "getNodeLog": self._get_node_log,
@@ -103,8 +105,10 @@ class WebBridge:
             "openWorkflow": self._open_workflow,
             "openWorkflowDialog": self._open_workflow_dialog,
             "stopRuns": self._stop_runs,
-            "getRuns": self._get_runs,
             "getClients": self._get_clients,
+            "addGroup": self._add_group,
+            "removeGroup": self._remove_group,
+            "openNodeWorkfiles": self._open_node_workfiles,
         }
 
     def _get_graph(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -145,7 +149,8 @@ class WebBridge:
         return _post(self.workspace_url, "/client-disconnect", payload)
 
     def _remove_node(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("removeNode", params, "node_id")
+        if params.get("node_ids") is None:
+            self._require_params("removeNode", params, "node_id")
         return _post(self.workspace_url, "/remove-node", params)
 
     def _add_edge(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -155,6 +160,24 @@ class WebBridge:
     def _remove_edge(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_params("removeEdge", params, "source", "target")
         return _post(self.workspace_url, "/remove-edge", params)
+
+    def _edit_edge_type(self, params: dict[str, Any]) -> dict[str, Any]:
+        return _post(self.workspace_url, "/edit-edge-type", params)
+
+    def _remove_node_logs(self, params: dict[str, Any]) -> dict[str, Any]:
+        return _post(self.workspace_url, "/remove-node-logs", params)
+
+    def _add_group(self, params: dict[str, Any]) -> dict[str, Any]:
+        return _post(self.workspace_url, "/groups", params)
+
+    def _remove_group(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_params("removeGroup", params, "group_id")
+        group = urllib.parse.quote(str(params["group_id"]), safe="")
+        with urllib.request.urlopen(urllib.request.Request(f"{self.workspace_url}/groups/{group}", method="DELETE")) as response:
+            return json.load(response)
+
+    def _open_node_workfiles(self, params: dict[str, Any]) -> dict[str, Any]:
+        return _post(self.workspace_url, "/open-node-workfiles", params)
 
     def _update_node_position(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_params("updateNodePosition", params, "node_id", "x", "y")
@@ -172,10 +195,10 @@ class WebBridge:
 
     def _update_node_command(self, params: dict[str, Any]) -> dict[str, Any]:
         node_id = params.get("node_id")
-        label = params.get("label", params.get("command"))
-        if node_id is None or label is None:
+        command = params.get("command", params.get("label"))
+        if node_id is None or command is None:
             raise BridgeProtocolError("updateNodeCommand requires node_id and command")
-        return _post(self.workspace_url, "/edit-node-label", {"node_id": node_id, "label": label})
+        return _post(self.workspace_url, "/edit-node-command", {"node_id": node_id, "command": command})
 
     def _update_status(self, params: dict[str, Any]) -> dict[str, Any]:
         element_type, element_id, value = self._coerce_single_status("updateStatus", params)
@@ -184,9 +207,6 @@ class WebBridge:
             "element_id": element_id,
             "value": value,
         }
-        run_id = params.get("run_id")
-        if run_id:
-            payload["run_id"] = run_id
         return _post(self.workspace_url, "/edit-status", payload)
 
     def _update_statuses(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -263,12 +283,7 @@ class WebBridge:
             self.workspace_id = workspace_id
 
     def _stop_runs(self, params: dict[str, Any]) -> dict[str, Any]:
-        del params
-        return _post(self.workspace_url, "/stop", {})
-
-    def _get_runs(self, params: dict[str, Any]) -> dict[str, Any]:
-        del params
-        return _get_json(self.workspace_url, "/runs")
+        return _post(self.workspace_url, "/stop", params)
 
     def _get_clients(self, params: dict[str, Any]) -> dict[str, Any]:
         del params

@@ -5,9 +5,11 @@ export interface LaunchContext {
 }
 
 export interface SocketLike {
+  id?: string;
+  connect: () => void;
   on: (event: string, handler: (...args: any[]) => void) => void;
   off: (event: string, handler?: (...args: any[]) => void) => void;
-  emit: (event: string, payload?: unknown) => void;
+  emit: (event: string, payload?: unknown, ack?: (accepted: boolean) => void) => void;
   disconnect: () => void;
 }
 
@@ -104,49 +106,37 @@ async function loadIoLibrary(serverRoot: string): Promise<Window['io']> {
 }
 
 export async function connectWorkspaceSocket(
-  onConnect?: (socket: SocketLike, context: LaunchContext) => void
-): Promise<SocketLike | null> {
-  const context = getLaunchContext();
-  
-  console.log('[SocketIO] Resolving launch context:', {
-    workspaceId: context.workspaceId,
-    serverRoot: context.serverRoot,
-    workfilePath: context.workfilePath
-  });
-  
-  if (!context.workspaceId) {
-    console.error('[SocketIO] No workspaceId found, cannot connect');
-    return null;
-  }
-
-  const io = await loadIoLibrary(context.serverRoot);
-  if (!io) {
-    console.error('[SocketIO] Failed to load socket.io-client library');
-    return null;
-  }
-
-  console.log('[SocketIO] Creating socket connection to:', context.serverRoot);
-  console.log('[SocketIO] Workspace ID:', context.workspaceId);
-  console.log('[SocketIO] Target room:', `ws:${context.workspaceId}`);
-
-  const socket = io(context.serverRoot, {
+  kind: 'web' | 'runner',
+  configure: (socket: SocketLike) => void
+): Promise<SocketLike> {
+  const { serverRoot, workspaceId } = getLaunchContext();
+  if (!workspaceId) throw new Error('Workspace is unavailable');
+  const io = await loadIoLibrary(serverRoot);
+  if (!io) throw new Error('Socket.IO is unavailable');
+  const socket = io(serverRoot, {
+    autoConnect: false,
+    forceNew: kind === 'runner',
+    reconnection: kind === 'web',
     transports: ['websocket', 'polling']
   });
+  configure(socket);
 
-  socket.on('connect', () => {
-    console.log('[SocketIO] Connected! SID:', (socket as SocketLike & { id?: string }).id);
-    socket.emit('join_room', { room: `ws:${context.workspaceId}` });
-    console.log('[SocketIO] Emitted join_room for:', `ws:${context.workspaceId}`);
-    onConnect?.(socket, context);
+  return new Promise((resolve, reject) => {
+    const fail = (error: Error) => {
+      clearTimeout(timer);
+      socket.disconnect();
+      reject(error);
+    };
+    const timer = window.setTimeout(() => fail(new Error('Workspace subscription timed out')), 10000);
+    socket.on('connect', () => {
+      socket.emit('join_room', { room: `ws:${workspaceId}`, kind }, (accepted) => {
+        clearTimeout(timer);
+        socket.off('connect_error', fail);
+        if (accepted) resolve(socket);
+        else fail(new Error('Workspace is unavailable'));
+      });
+    });
+    socket.on('connect_error', fail);
+    socket.connect();
   });
-
-  socket.on('connect_error', (err: any) => {
-    console.error('[SocketIO] Connection error:', err?.message || err);
-  });
-
-  socket.on('disconnect', (reason: string) => {
-    console.log('[SocketIO] Disconnected:', reason);
-  });
-
-  return socket;
 }

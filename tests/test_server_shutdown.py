@@ -6,6 +6,7 @@ import os
 import pytest
 import requests
 
+from conftest import available_port
 from workforce.server import list_servers, start_server
 from workforce import utils
 from workforce.edit.graph import load_graph, save_graph
@@ -22,79 +23,40 @@ def _wait_for(predicate, timeout=8.0, interval=0.1):
     return None
 
 
+pytestmark = pytest.mark.usefixtures("network_server")
+
+
 def test_duplicate_server_prevention():
-    """Test that attempting to start a second server when one is already running logs message and exits gracefully."""
-    # Ensure a server is running
-    result = utils.get_running_server()
-    if not result:
-        start_server(background=True)
-        result = _wait_for(lambda: utils.get_running_server(), timeout=8.0)
-        assert result is not None, "Server did not start"
-    
-    found_host, found_port, _pid = result
-    
-    # Verify server is accessible
-    resp = requests.get(f"http://{found_host}:{found_port}/workspaces")
-    assert resp.status_code == 200
-    
-    # Attempt to start another server - should detect existing and return early
-    # This call should NOT create a second server on a different port
-    start_server(background=True)
-    
-    # Give it a moment to potentially (incorrectly) start
-    time.sleep(1.0)
-    
-    # Verify only one server is running by checking that the port didn't change
-    new_result = utils.get_running_server()
-    assert new_result is not None
-    new_host, new_port, _new_pid = new_result
-    
-    # Should still be the same server
-    assert new_port == found_port, f"New server started on port {new_port} instead of using existing server on {found_port}"
+    original = utils.get_running_server()
+    assert original is not None
+    host, port, _ = original
+    start_server(background=True, host=host, port=port)
+    assert utils.get_running_server() == original
 
 
-def test_singleton_explicit_port():
-    """Test singleton behavior with explicit port specification."""
-    import sys
-    
-    # Kill any existing servers
-    pid_info = utils.get_running_server()
-    if pid_info:
-        try:
-            import signal
-            os.kill(pid_info[2], signal.SIGTERM if sys.platform != "win32" else signal.CTRL_C_EVENT)
-            time.sleep(1.0)
-        except Exception:
-            pass
-    
-    # (a) Start first server on port 5050
-    start_server(background=True, host="127.0.0.1", port=5050)
-    result = _wait_for(lambda: utils.get_running_server(), timeout=8.0)
-    assert result is not None, "First server did not start"
-    first_host, first_port, first_pid = result
-    assert first_port == 5050, f"Expected port 5050, got {first_port}"
-    
-    # Verify it's accessible
-    resp = requests.get("http://127.0.0.1:5050/workspaces", timeout=2)
-    assert resp.status_code == 200
-    
-    # (b) Attempt to start second server on same port - should detect and return early
-    start_server(background=True, host="127.0.0.1", port=5050)
-    time.sleep(1.0)
-    
-    # (c) Verify only one process exists on port 5050
-    # Check that the PID hasn't changed
-    new_result = utils.get_running_server()
-    assert new_result is not None
-    new_host, new_port, new_pid = new_result
-    assert new_port == 5050, "Port changed unexpectedly"
-    assert new_pid == first_pid, f"Second server process created (PID {new_pid}) instead of reusing existing (PID {first_pid})"
+def test_singleton_explicit_port(tmp_path, monkeypatch):
+    runtime = tmp_path / "explicit-runtime"
+    monkeypatch.setenv("WORKFORCE_RUNTIME_DIR", str(runtime))
+    port = available_port()
+    host = "127.0.0.1"
+    endpoint = f"http://{host}:{port}"
+    start_server(background=True, host=host, port=port)
+    try:
+        result = utils.get_running_server()
+        assert result is not None and result[1] == port
+        assert requests.get(f"{endpoint}/workspaces", timeout=2).status_code == 200
+        start_server(background=True, host=host, port=port)
+        assert utils.get_running_server() == result
+    finally:
+        response = requests.post(f"{endpoint}/server/shutdown", timeout=3)
+        assert response.status_code == 202
+        assert _wait_for(lambda: not (runtime / "server.pid").exists())
 
 
 def test_server_add_registers_workspace(tmp_path):
     """Test that 'wf server add' registers a workspace and returns workspace metadata."""
     # Create a temporary workfile
-    workfile_path = tmp_path / "test_workflow.graphml"
+    workfile_path = tmp_path / "test_workflow.wf"
     G = load_graph(str(workfile_path))
     save_graph(G, str(workfile_path))
     
@@ -126,7 +88,7 @@ def test_server_add_registers_workspace(tmp_path):
 def test_server_add_duplicate_registration(tmp_path):
     """Test that registering the same workspace twice returns same workspace_id."""
     # Create a temporary workfile
-    workfile_path = tmp_path / "duplicate_test.graphml"
+    workfile_path = tmp_path / "duplicate_test.wf"
     G = load_graph(str(workfile_path))
     save_graph(G, str(workfile_path))
     
@@ -145,7 +107,7 @@ def test_server_add_duplicate_registration(tmp_path):
 def test_server_rm_removes_workspace(tmp_path):
     """Test that 'wf server rm' removes a workspace from the server."""
     # Create a temporary workfile
-    workfile_path = tmp_path / "removable.graphml"
+    workfile_path = tmp_path / "removable.wf"
     G = load_graph(str(workfile_path))
     save_graph(G, str(workfile_path))
     
@@ -184,8 +146,8 @@ def test_server_rm_nonexistent_workspace():
 def test_server_add_multiple_workspaces(tmp_path):
     """Test registering multiple different workspaces."""
     # Create multiple workfiles
-    workfile1 = tmp_path / "workflow1.graphml"
-    workfile2 = tmp_path / "workflow2.graphml"
+    workfile1 = tmp_path / "workflow1.wf"
+    workfile2 = tmp_path / "workflow2.wf"
     
     G1 = load_graph(str(workfile1))
     save_graph(G1, str(workfile1))
@@ -225,7 +187,7 @@ def test_server_add_multiple_workspaces(tmp_path):
 
 def test_list_servers_with_explicit_url(tmp_path, monkeypatch, capsys):
     """list_servers should honor explicit server_url without PID checks."""
-    workfile_path = tmp_path / "remote_ls.graphml"
+    workfile_path = tmp_path / "remote_ls.wf"
     G = load_graph(str(workfile_path))
     save_graph(G, str(workfile_path))
 

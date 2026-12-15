@@ -16,6 +16,8 @@ EventType = Literal[
     "NODE_STARTED",
     "NODE_FINISHED",
     "NODE_FAILED",
+    "NODE_STATUS",
+    "NODE_OUTPUT",
     "RUN_COMPLETE",
     "GRAPH_UPDATED",
 ]

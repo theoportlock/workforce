@@ -1,4 +1,8 @@
+from workforce import workfile
+
 from types import SimpleNamespace
+
+from conftest import wait_for
 from urllib.parse import urlsplit
 
 import networkx as nx
@@ -19,17 +23,17 @@ def server():
 
 def graph_file(path, **attrs):
     graph = nx.DiGraph()
-    graph.add_node("A", label="echo A", **attrs)
-    nx.write_graphml(graph, path)
+    graph.add_node("A", command=attrs.pop("command", "echo A"), **attrs)
+    workfile.save(graph, path)
     return path
 
 
 def test_registration_relink_and_browser_share_workspace(server, tmp_path):
     app, _ = server
-    path = graph_file(tmp_path / "workflow with spaces.graphml")
-    alias = tmp_path / "alias.graphml"
+    path = graph_file(tmp_path / "workflow with spaces.wf")
+    alias = tmp_path / "alias.wf"
     alias.symlink_to(path)
-    dest = tmp_path / "new link.graphml"
+    dest = tmp_path / "new link.wf"
 
     with app.test_client() as client:
         entry = client.post("/workspace/register", json={"path": str(alias), "reuse": False}).json
@@ -56,7 +60,7 @@ def test_registration_relink_and_browser_share_workspace(server, tmp_path):
         saved = client.post(url + "/save-as", json={"new_path": str(dest)}).json
         assert saved["workspace_id"] == entry["workspace_id"]
         assert saved["url"] == entry["url"]
-        assert len(nx.read_graphml(dest)) == 2
+        assert len(workfile.load(dest)) == 2
         assert client.get("/workspaces", query_string={"path": str(dest)}).json["workspaces"][0]["link_status"] == "linked"
         assert client.delete(url).status_code == 200
         ctx.worker_thread.join(timeout=2)
@@ -65,7 +69,7 @@ def test_registration_relink_and_browser_share_workspace(server, tmp_path):
 
 def test_reloaded_workfile_drops_transient_execution_state(server, tmp_path):
     app, _ = server
-    path = graph_file(tmp_path / "stale.graphml", status="running", pid="31337")
+    path = graph_file(tmp_path / "stale.wf", status="running", pid="31337")
     with app.test_client() as client:
         data = client.post("/workspace/register", json={"path": str(path)}).json
         ctx = get_context(data["workspace_id"])
@@ -77,41 +81,31 @@ def test_reloaded_workfile_drops_transient_execution_state(server, tmp_path):
 @pytest.mark.parametrize("outcome", ["ran", "fail"])
 def test_autounload_waits_for_completion_and_last_subscriber(server, tmp_path, outcome):
     app, socketio = server
-    path = graph_file(tmp_path / f"{outcome}.graphml")
+    path = graph_file(tmp_path / f"{outcome}.wf", command="sleep .1" + ("; exit 2" if outcome == "fail" else ""))
     with app.test_client() as client:
         entry = client.post("/workspace/register", json={"path": str(path), "autounload": True}).json
         url = urlsplit(entry["url"]).path
         ctx = get_context(entry["workspace_id"])
         browser = socketio.test_client(app)
         assert browser.emit("join_room", {"room": f"ws:{ctx.workspace_id}"}, callback=True)
-        with ctx.state_lock:
-            ctx.pending_runs.add("launching")
-        assert client.delete(url).status_code == 409
-        with ctx.state_lock:
-            ctx.pending_runs.clear()
         runner = socketio.test_client(app)
-        assert runner.emit("join_room", {"room": f"ws:{ctx.workspace_id}"}, callback=True)
-        admission = client.post(url + "/run", json={"socketio_sid": socketio.server.manager.sid_from_eio_sid(runner.eio_sid, "/")})
-        assert admission.status_code == 202
-        run_id = admission.json["run_id"]
-        ctx.mod_queue.join()
+        assert runner.emit("join_room", {"room": f"ws:{ctx.workspace_id}", "kind": "runner"}, callback=True)
+        sid = socketio.server.manager.sid_from_eio_sid(runner.eio_sid, "/")
+        assert client.post(url + "/run", json={"socketio_sid": sid}).status_code == 202
         assert client.delete(url).status_code == 409
-        rows = client.get("/workspaces?processes=1").json["workspaces"]
-        assert rows[0]["nodes"] == [{"node_id": "A", "status": "run"}]
-        result = {"element_type": "node", "element_id": "A", "value": outcome, "run_id": run_id}
-        assert client.post(url + "/edit-status", json=result).status_code == 202
-        ctx.mod_queue.join()
+        wait_for(lambda: ctx.completed)
+        assert ctx.snapshot().nodes["A"]["status"] == outcome
         runner.disconnect()
         assert get_context(ctx.workspace_id) is ctx
         browser.disconnect()
-        assert get_context(ctx.workspace_id) is None
+        wait_for(lambda: get_context(ctx.workspace_id) is None)
 
 
 def test_bulk_load_uses_list_directory_and_continues_after_errors(server, tmp_path, monkeypatch, capsys):
     app, _ = server
-    path = graph_file(tmp_path / "a workspace.graphml")
+    path = graph_file(tmp_path / "a workspace.wf")
     listing = tmp_path / "workfiles.txt"
-    listing.write_text("# workfiles\nmissing.graphml\na workspace.graphml\n", encoding="utf-8")
+    listing.write_text("# workfiles\nmissing.wf\na workspace.wf\n", encoding="utf-8")
 
     def request(method, url, **kwargs):
         with app.test_client() as client:
@@ -126,6 +120,31 @@ def test_bulk_load_uses_list_directory_and_continues_after_errors(server, tmp_pa
     assert cli.main(["server", "load", "-r", str(listing)]) == 1
     captured = capsys.readouterr()
     assert captured.out.strip() == str(path)
-    assert "missing.graphml" in captured.err
+    assert "missing.wf" in captured.err
     assert cli.main(["server", "unload", str(path)]) == 0
     assert get_context(str(path)) is None
+
+
+def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(workflow, monkeypatch, capsys):
+    graph = workflow({"A": "echo A"})
+
+    def request(client, method, path, **kwargs):
+        response = graph.client.open(path, method=method, query_string=kwargs.get("params"), json=kwargs.get("json"))
+        if response.status_code >= 400:
+            raise cli.ClientError(response.json["error"], response.status_code)
+        return response.json
+
+    monkeypatch.setattr(cli.WorkspaceClient, "request", request)
+    target = str(graph.path)
+    assert cli.main(["node", "add", target, "echo B", "--id", "B", "--after", "A"]) == 0
+    assert capsys.readouterr().out.strip() == "B"
+    assert cli.main(["node", "edit", "name", target, "B", "Second"]) == 0
+    assert cli.main(["group", "add", target, "A", "B", "--id", "both"]) == 0
+    assert cli.main(["wrapper", "edit", target, "echo setup; {}"]) == 0
+    edge_id = graph.ctx.snapshot().edges["A", "B"]["id"]
+    assert cli.main(["edge", "edit", "type", target, edge_id, "--nonblocking"]) == 0
+    saved = workfile.load(target)
+    assert saved.graph["wrapper"] == "echo setup; {}"
+    assert saved.graph["groups"] == {"both": ("A", "B")}
+    assert saved.nodes["B"]["command"] == "echo B" and saved.nodes["B"]["name"] == "Second"
+    assert saved.edges["A", "B"] == {"id": edge_id, "edge_type": "non-blocking"}

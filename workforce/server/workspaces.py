@@ -1,10 +1,13 @@
 """Workspace registration and lifecycle operations shared by client interfaces."""
 
 import os
+import uuid
+from pathlib import Path
 
 import networkx as nx
 
-from workforce import edit
+from workforce import edit, workfile
+from workforce.server.events import Event
 from workforce.utils import workspace_url_segment
 
 
@@ -67,6 +70,35 @@ def validate_id(workspace_id):
         raise WorkspaceError("A nonempty workspace ID is required", 400)
 
 
+def _load(path):
+    try:
+        return workfile.load(path)
+    except FileNotFoundError as error:
+        raise WorkspaceError(f"Workfile not found: {path}", 404) from error
+    except (OSError, ValueError) as error:
+        raise WorkspaceError(f"Could not load workfile {path}: {error}", 400) from error
+
+
+def output_path(source, destination):
+    resolved = canonical_path(destination)
+    if resolved == source or (
+        os.path.exists(source) and os.path.exists(resolved) and os.path.samefile(source, resolved)
+    ):
+        raise WorkspaceError("Output workfile must differ from the source", 400)
+    return resolved
+
+
+def detached(path, output=None):
+    from workforce.server import get_or_create_context
+
+    source = canonical_path(path)
+    if output is not None:
+        output_path(source, output)
+    return get_or_create_context(
+        f"detached-{uuid.uuid4().hex}", None, graph=_load(source), source_path=source,
+    )
+
+
 def register(path, *, name=None, autounload=False, reuse=False):
     from workforce.server import _contexts, _contexts_lock, get_or_create_context
 
@@ -81,13 +113,7 @@ def register(path, *, name=None, autounload=False, reuse=False):
             raise WorkspaceError(f"Workspace ID already loaded: {workspace_id}", 409)
         if linked:
             raise WorkspaceError(f"Workfile already linked to workspace {linked.workspace_id}", 409)
-        if not os.path.isfile(path):
-            raise WorkspaceError(f"Workfile not found: {path}", 404)
-        try:
-            graph = nx.DiGraph(nx.read_graphml(path))
-        except (OSError, nx.NetworkXException, ValueError, SyntaxError) as error:
-            raise WorkspaceError(f"Could not load GraphML workfile {path}: {error}", 400) from error
-        return get_or_create_context(workspace_id, path, graph=graph, autounload=autounload)
+        return get_or_create_context(workspace_id, path, graph=_load(path), autounload=autounload)
 
 
 def new(*, name=None, path=None):
@@ -101,7 +127,7 @@ def new(*, name=None, path=None):
     with _contexts_lock:
         if workspace_id in _contexts or (path and find_by_path(path)):
             raise WorkspaceError(f"Workspace already loaded: {workspace_id}", 409)
-        graph = nx.DiGraph()
+        graph = nx.DiGraph(name=Path(path).stem if path else name, groups={})
         if path:
             try:
                 edit.save_graph(graph, path, overwrite=False)
@@ -114,13 +140,12 @@ def new(*, name=None, path=None):
 
 def save(ctx, path):
     from workforce.server import _contexts_lock
-    from workforce.server.events import Event
 
     path = canonical_path(path)
 
     def relink():
-        if ctx.active():
-            raise WorkspaceError("Cannot save during active workflow execution", 409)
+        if ctx.source_path is not None:
+            raise WorkspaceError("Save a detached run with its output option", 400)
         with _contexts_lock:
             linked = find_by_path(path)
             if linked and linked is not ctx:
@@ -130,7 +155,7 @@ def save(ctx, path):
             except OSError as error:
                 raise WorkspaceError(f"Could not save workfile {path}: {error}", 400) from error
             ctx.workfile_path = path
-        ctx.events.emit(Event(type="GRAPH_UPDATED", payload={"link_status": "linked"}))
+        ctx.events.emit(Event("GRAPH_UPDATED", {"link_status": "linked"}))
         return path
 
     return submit(ctx, relink)

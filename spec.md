@@ -92,7 +92,7 @@ Groups are named collections of nodes and the edges between those nodes. They ca
 
 ### 3.5 Wrappers and parameters
 
-The graph wrapper is a shell template applied to every command. The default is `bash -c "{}"`. Substitution replaces `{}` with the command verbatim, including multi-line commands. The wrapper author is responsible for shell quoting. Wrappers can set the working directory, load an environment, or launch a container or batch scheduler.
+When the graph wrapper is omitted, Workforce passes the command to `bash -c` as a single argument, including multi-line commands. An explicit wrapper is a shell template whose `{}` placeholders are replaced verbatim. The wrapper author controls shell quoting. Wrappers can set the working directory, load an environment, or launch a container or batch scheduler.
 
 A request may supply `--wrapper` as an outer template. The server substitutes the node command into the graph wrapper, then substitutes that result into the request wrapper. For example, `--wrapper 'cd /work && {}'` applies the requested working directory before running the graph’s wrapped command. Wrapper chaining is required. Both graph wrapper edits and the application of a request wrapper are ordered by the workspace mutation queue.
 
@@ -124,7 +124,7 @@ Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` 
 5. **Propagate and settle.** The worker applies dependency activations and failure effects before checking whether a selection is finished. A node that can dispatch again as a result of those changes remains part of the active selection.
 6. **Return the request result.** The server sends the caller its terminal result once the selected nodes are settled and any requested output workfile is finalized. The CLI exits zero if every selected node completed successfully or was already `ran` when accepted and remained successful. It exits nonzero for a rejected request, a selected node failure, a node skipped after upstream failure, a selection blocked without any remaining way to progress, or an output workfile write error. A later retry by another caller does not erase a failure observed by the first request. A failed branch does not prevent an independent selected branch from finishing before the result is sent.
 
-A node can invoke `./child.wf`. The server provides its reachable endpoint to subprocesses through `WORKFORCE_URL` so the child CLI connects to the same server. The child runs in its own detached workspace and returns its terminal exit code. The server observes that code as the parent node’s subprocess result.
+A node can invoke `./child.wf`. The default subprocess working directory is the linked or source workfile’s parent directory when available, or the server’s working directory. The server provides its reachable endpoint to subprocesses through `WORKFORCE_URL` so the child CLI connects to the same server. The child runs in its own detached workspace and returns its terminal exit code. The server observes that code as the parent node’s subprocess result.
 
 ## 5. Scheduler and dependency semantics
 
@@ -217,7 +217,7 @@ Server commands manage what the server hosts and executes.
 
 | Command | Behavior |
 | --- | --- |
-| `workforce server up [--foreground]` | Start the local server. |
+| `workforce server up [--foreground] [--host <address>] [--port <port>]` | Start the local server. |
 | `workforce server down` | Request shutdown at `WORKFORCE_URL`. |
 | `workforce server ps [<workspace>]` | List running nodes in one workspace or across the server. |
 | `workforce server top <workspace> -n 2` | Refresh the running-node view every two seconds. |
@@ -266,7 +266,7 @@ Space commands manage individual workspace contents and state.
 | `workforce node add <workspace> <cmd> [--id ID] [--after ID] -x X -y Y` | Add a node and print its ID. `--after` draws an edge from an existing node and defaults to a horizontal offset of 100. |
 | `workforce node edit status <workspace> <id> <status>` | Change node status. |
 | `workforce node edit command <workspace> <id> <cmd>` | Change a node command and clear its output. |
-| `workforce node edit name <workspace> <id> <name>` | Rename a node. The relationship between name and ID is open. |
+| `workforce node edit name <workspace> <id> <name>` | Set the display name while preserving the node ID. |
 | `workforce node ls <workspace>` | List nodes and IDs. |
 | `workforce node status --id <id> <workspace>` | Show node and edge details, including output. |
 | `workforce node clear <workspace> <id>...` | Clear the specified nodes’ captured output. |
@@ -275,7 +275,7 @@ Space commands manage individual workspace contents and state.
 | `workforce edge add <workspace> <src> <tgt> [--blocking \| --nonblocking]` | Add an edge. Defaults to blocking. |
 | `workforce edge edit type <workspace> <id> --blocking \| --nonblocking` | Change an edge’s type. |
 | `workforce edge ls <workspace>` | List edges and IDs. |
-| `workforce group add <workspace> <node-id>...` | Create a group containing the nodes and their interconnecting edges. |
+| `workforce group add <workspace> <node-id>... [--id <group-id>]` | Create a group containing the nodes and their interconnecting edges. |
 | `workforce group ls <workspace>` | List groups. |
 | `workforce group rm <workspace> <group-id>` | Remove a group. |
 
@@ -340,10 +340,10 @@ Version 2.0 introduced executable YAML workfiles, workspace-local scheduling, on
 
 Version 2.1 specifies the endpoint trust model, merged subgraph enrolment, start and retry rules, cyclic entry points, workspace output delivery, and terminal CLI results. It also separates linked editing from detached execution and defines environment forwarding, wrapper chaining, and the `-o` output contract.
 
-## 15. Open questions
+## 15. Implementation defaults
 
-1. Should `--autounload` keep a linked workspace loaded while other clients are subscribed or work remains active? Should a failed run trigger the same cleanup?
-2. How should persisted `ready` and `run` statuses be normalized when reloading a linked workfile?
-3. Can a node belong to multiple groups, and are group IDs unique per workspace?
-4. Does the proposed `workforce node edit name` command change the node’s ID or a separate display name?
-5. When a graph edit removes a selected node or changes a dependency during execution, how should the worker update the active selection and report its outcome?
+1. A linked `--autounload` workspace is eligible for cleanup after either execution outcome, once work and subscribers have drained.
+2. On reload, persisted `ready` and `run` nodes become `idle`.
+3. Group IDs are unique per workspace, and a node can belong to multiple groups. Each directed node pair has at most one edge.
+4. Node display names are optional and independent of node IDs.
+5. The worker applies valid live edits in queue order. A selection keeps its admitted node identities and uses the updated edges between them. Retyping an edge preserves its pending activation. New edges begin without an activation, and removing an edge clears its flag. Removing an enrolled node marks affected requests unsuccessful while independent branches continue. The server reaps any active subprocess for the deleted node and discards its late result.

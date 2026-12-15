@@ -1,7 +1,14 @@
-"""OpenAPI description of the workspace lifecycle API."""
+"""OpenAPI description of the workspace API."""
 
 STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
+NODE_IDS = {"type": "array", "items": STRING}
+EDGE_TYPE = {"enum": ["blocking", "non-blocking"]}
+SELECTION = {"nodes": NODE_IDS, "group": STRING}
+RUN = {
+    **SELECTION, "until": STRING, "from": NODE_IDS, "wrapper": STRING, "socketio_sid": STRING,
+    "environment": {"type": "object", "additionalProperties": STRING},
+}
 WORKSPACE = {"$ref": "#/components/schemas/Workspace"}
 WORKSPACE_PATH = {
     "in": "path",
@@ -37,7 +44,7 @@ def query(name, description, schema=STRING):
 ERROR = {"type": "object", "required": ["error"], "properties": {"error": STRING}}
 WORKSPACE_API = {
     "openapi": "3.1.0",
-    "info": {"title": "Workforce Workspace API", "version": "1.0"},
+    "info": {"title": "Workforce Workspace API", "version": "2.1"},
     "paths": {
         "/workspaces": {
             "get": {
@@ -61,7 +68,7 @@ WORKSPACE_API = {
         },
         "/workspace/register": {
             "post": {
-                "summary": "Register an existing linked GraphML workfile",
+                "summary": "Register an existing linked YAML workfile",
                 "requestBody": body({
                     "path": STRING,
                     "name": {"type": ["string", "null"]},
@@ -79,7 +86,7 @@ WORKSPACE_API = {
         "/workspace/new": {
             "post": {
                 "summary": "Create an empty workspace",
-                "description": "Supply a name for an unlinked workspace or a path for a new GraphML workfile.",
+                "description": "Supply a name for an unlinked workspace or a path for a new YAML workfile.",
                 "requestBody": body({"name": STRING, "path": STRING}),
                 "responses": {
                     "201": response("Created workspace", WORKSPACE),
@@ -108,8 +115,45 @@ WORKSPACE_API = {
                     "200": response("Saved workspace with its original ID", WORKSPACE),
                     "400": response("The workfile could not be written", ERROR),
                     "404": response("Workspace not found", ERROR),
-                    "409": response("Workspace has active runs or path is already linked", ERROR),
+                    "409": response("Path is already linked", ERROR),
                 },
+            },
+        },
+        "/workspace/{workspace}/run": {
+            "parameters": [WORKSPACE_PATH],
+            "post": {
+                "summary": "Enrol a linked workspace selection",
+                "description": (
+                    "Use one of nodes, group, until, or from to select a subgraph. "
+                    "Supply the Socket.IO SID of a joined subscriber to receive node_output and run_complete."
+                ),
+                "requestBody": body(RUN),
+                "responses": {
+                    "202": response("Selection accepted"),
+                    "400": response("Invalid selection, settings, or subscription", ERROR),
+                    "404": response("Workspace not found", ERROR),
+                    "409": response("This subscriber already awaits a result", ERROR),
+                },
+            },
+        },
+        "/workspace/detached/run": {
+            "post": {
+                "summary": "Run a YAML workfile in a temporary workspace",
+                "description": "Source and output paths refer to the server filesystem.",
+                "requestBody": body({**RUN, "source": STRING, "output": STRING}, ("source", "socketio_sid")),
+                "responses": {
+                    "202": response("Detached selection accepted"),
+                    "400": response("Invalid source, selection, output path, or subscription", ERROR),
+                    "404": response("Source workfile not found", ERROR),
+                },
+            },
+        },
+        "/workspace/{workspace}/stop": {
+            "parameters": [WORKSPACE_PATH],
+            "post": {
+                "summary": "Stop subprocesses for selected nodes",
+                "requestBody": body(SELECTION),
+                "responses": {"200": response("Stop results"), "400": response("Invalid selection", ERROR)},
             },
         },
         "/server/shutdown": {
@@ -146,4 +190,65 @@ WORKSPACE_API = {
             }
         }
     },
+}
+
+for suffix, summary in {
+    "get-graph": "Get the current graph and wrapper",
+    "list-nodes": "List workspace nodes",
+    "list-edges": "List workspace edges",
+    "groups": "List groups and the edges between their nodes",
+    "clients": "Count workspace subscribers",
+    "get-node-log/{node_id}": "Get node status, latest result, and active PID",
+}.items():
+    parameters = [WORKSPACE_PATH]
+    if "{node_id}" in suffix:
+        parameters = [*parameters, {"in": "path", "name": "node_id", "required": True, "schema": STRING}]
+    WORKSPACE_API["paths"][f"/workspace/{{workspace}}/{suffix}"] = {
+        "parameters": parameters,
+        "get": {"summary": summary, "responses": {
+            "200": response(summary), "404": response("Workspace or node not found", ERROR),
+        }},
+    }
+
+for suffix, summary, properties in (
+    ("add-node", "Create a command node", {
+        "command": STRING, "node_id": STRING, "after": STRING,
+        "x": {"type": "number"}, "y": {"type": "number"},
+    }),
+    ("remove-node", "Remove nodes and their incident edges", {"node_ids": NODE_IDS}),
+    ("edit-node-command", "Edit a shell command and clear its output", {"node_id": STRING, "command": STRING}),
+    ("edit-node-label", "Edit a node display name", {"node_id": STRING, "label": STRING}),
+    ("edit-node-position", "Move a node", {"node_id": STRING, "x": {"type": "number"}, "y": {"type": "number"}}),
+    ("edit-node-positions", "Move multiple nodes", {"positions": {"type": "array", "items": {"type": "object"}}}),
+    ("edit-status", "Edit a node status or request dispatch", {
+        "element_type": STRING, "element_id": STRING, "value": STRING,
+    }),
+    ("edit-statuses", "Apply a status batch", {"updates": {"type": "array", "items": {"type": "object"}}}),
+    ("remove-node-logs", "Clear node results", {"node_ids": NODE_IDS}),
+    ("add-edge", "Create a dependency", {"source": STRING, "target": STRING, "edge_type": EDGE_TYPE}),
+    ("edit-edge-type", "Change a dependency type", {"edge_id": STRING, "edge_type": EDGE_TYPE}),
+    ("remove-edge", "Remove a dependency", {"edge_id": STRING}),
+    ("edit-wrapper", "Set the graph wrapper", {"wrapper": {"type": ["string", "null"]}}),
+    ("groups", "Create a group", {"group_id": STRING, "node_ids": NODE_IDS}),
+    ("open-node-workfiles", "Open workfiles named in a node command", {"node_id": STRING}),
+):
+    route = WORKSPACE_API["paths"].setdefault(
+        f"/workspace/{{workspace}}/{suffix}", {"parameters": [WORKSPACE_PATH]},
+    )
+    route["post"] = {
+        "summary": summary,
+        "requestBody": body(properties),
+        "responses": {
+            "200": response("Mutation applied or workfiles opened"),
+            "400": response("Invalid input", ERROR),
+            "404": response("Workspace or graph element not found", ERROR),
+            "409": response("ID or edge already exists", ERROR),
+        },
+    }
+
+WORKSPACE_API["paths"]["/workspace/{workspace}/groups/{group_id}"] = {
+    "parameters": [WORKSPACE_PATH, {"in": "path", "name": "group_id", "required": True, "schema": STRING}],
+    "delete": {"summary": "Remove a group", "responses": {
+        "200": response("Group removed"), "404": response("Group or workspace not found", ERROR),
+    }},
 }

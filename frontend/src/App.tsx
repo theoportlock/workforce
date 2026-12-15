@@ -29,7 +29,7 @@ import { BackendNodeLinkGraph, WorkflowNodeData, WorkforceStatus } from './graph
 import { RightPanel } from './components/RightPanel';
 import { CanvasContextMenu, ContextMenuItem } from './components/CanvasContextMenu';
 import { WorkspacesIndex } from './components/WorkspacesIndex';
-import { connectWorkspaceSocket, getLaunchContext, SocketLike } from './runtime/socketClient';
+import { connectWorkspaceSocket, SocketLike } from './runtime/socketClient';
 import { FrontendOperationQueue } from './runtime/operationQueue';
 
 
@@ -42,16 +42,10 @@ type NodeStatusPayload = {
   status?: WorkforceStatus;
 };
 
-type NodeReadyPayload = {
-  node_id?: string;
-};
-
 type RunCompletePayload = {
-  run_id?: string;
-};
-
-type ClientConnectResult = {
-  client_id?: string;
+  ok: boolean;
+  error?: string;
+  failed?: Record<string, string>;
 };
 
 type GetNodeLogResult = {
@@ -129,17 +123,17 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       return (await response.json()) as T;
     }
 
-    const fallbackEndpoints: Record<string, { path: string; httpMethod?: 'GET' | 'POST' }> = {
+    const fallbackEndpoints: Record<string, { path: string; httpMethod?: 'GET' | 'POST' | 'DELETE' }> = {
       addNode: { path: '/add-node' },
       removeNode: { path: '/remove-node' },
+      openNodeWorkfiles: { path: '/open-node-workfiles' },
       addEdge: { path: '/add-edge' },
       removeEdge: { path: '/remove-edge' },
       updateNodePosition: { path: '/edit-node-position' },
       updateNodePositions: { path: '/edit-node-positions' },
-      updateNodeLabel: { path: '/edit-node-label' },
-       updateNodeCommand: { path: '/edit-node-label' },
-       editEdgeType: { path: '/edit-edge-type' },
-       updateStatus: { path: '/edit-status' },
+      updateNodeCommand: { path: '/edit-node-command' },
+      editEdgeType: { path: '/edit-edge-type' },
+      updateStatus: { path: '/edit-status' },
       updateStatuses: { path: '/edit-statuses' },
       removeNodeLogs: { path: '/remove-node-logs' },
       updateWrapper: { path: '/edit-wrapper' },
@@ -149,7 +143,8 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       clientConnect: { path: '/client-connect' },
       clientDisconnect: { path: '/client-disconnect' },
       getNodeLog: { path: `/get-node-log/${encodeURIComponent(String(params.node_id ?? ''))}`, httpMethod: 'GET' },
-      getRuns: { path: '/runs', httpMethod: 'GET' },
+      addGroup: { path: '/groups' },
+      removeGroup: { path: `/groups/${encodeURIComponent(String(params.group_id))}`, httpMethod: 'DELETE' },
       getClients: { path: '/clients', httpMethod: 'GET' },
       listWorkspaces: { path: '/workspaces', httpMethod: 'GET' }
     };
@@ -168,16 +163,14 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       return (await response.json()) as T;
     }
 
-    const payload = method === 'updateNodeCommand' ? { node_id: params['node_id'], label: params['command'] } : params;
-    console.log(`[Bridge] POST ${method} to ${workspaceBaseUrl}${fallback.path}`, payload);
     const response = await fetch(`${workspaceBaseUrl}${fallback.path}`, {
-      method: 'POST',
+      method: fallback.httpMethod ?? 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(params)
     });
-    console.log(`[Bridge] POST ${method} response:`, response.status);
     if (!response.ok) {
-      throw new Error(`Bridge fallback failed for ${method}: ${response.status}`);
+      const details = await response.json().catch(() => ({}));
+      throw new Error(details.error ?? `Workspace request failed (${response.status})`);
     }
     return (await response.json()) as T;
   }
@@ -359,8 +352,8 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
   const updateNodeInternals = useUpdateNodeInternals();
   const { setNodes } = useReactFlow<WorkflowNodeData>();
   const [isEditing, setIsEditing] = useState(false);
-  const [draftLabel, setDraftLabel] = useState(data.label || '');
-  const previousLabelRef = useRef(data.label || '');
+  const [draftLabel, setDraftLabel] = useState(data.command);
+  const previousLabelRef = useRef(data.command);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastEditRequestRef = useRef<number | undefined>(data.editRequestId);
 
@@ -415,7 +408,7 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
     updateNodeLabelLocally(nextLabel);
     previousLabelRef.current = nextLabel;
 
-    void bridgeCall('updateNodeLabel', { node_id: id, label: nextLabel }).catch((error) => {
+    void bridgeCall('updateNodeCommand', { node_id: id, command: nextLabel }).catch((error) => {
       updateNodeLabelLocally(previousLabel);
       previousLabelRef.current = previousLabel;
       setDraftLabel(previousLabel);
@@ -436,9 +429,9 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
 
   useEffect(() => {
     if (isEditing) return;
-    previousLabelRef.current = data.label || '';
-    setDraftLabel(data.label || '');
-  }, [data.label, isEditing]);
+    previousLabelRef.current = data.command;
+    setDraftLabel(data.command);
+  }, [data.command, isEditing]);
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -546,6 +539,9 @@ function AppContent() {
   const [wrapper, setWrapper] = useState<string>('{}');
   const [isEditingWrapper, setIsEditingWrapper] = useState(false);
   const [draftWrapper, setDraftWrapper] = useState('{}');
+  const [groups, setGroups] = useState<Record<string, string[]>>({});
+  const [selectedGroup, setSelectedGroup] = useState('');
+  const runSockets = useRef(new Set<SocketLike>());
   const { screenToFlowPosition } = useReactFlow();
   const cursorFlowPosRef = useRef<{ x: number; y: number }>({ x: 200, y: 180 });
   const dragStartPositionsRef = useRef<Record<string, { x: number; y: number }>>({});
@@ -577,6 +573,7 @@ function AppContent() {
       if (graph.graph?.wrapper) {
         setWrapper(graph.graph.wrapper);
       }
+      if (graph.graph?.groups) setGroups(graph.graph.groups);
     } catch {
       // Ignore bridge fetch in dev mode; seeded graph remains visible.
     }
@@ -642,7 +639,7 @@ function AppContent() {
     return () => {
       ignore = true;
     };
-  }, [selectedNodeIds[0]]);
+  }, [selectedNodeIds[0], selectedNode?.data.status, selectedNode?.data.command]);
 
   const onConnect = useCallback(
     (connection: Connection) => {
@@ -769,14 +766,15 @@ function AppContent() {
 
   const onNodesDelete = useCallback(
     (deletedNodes: Node<WorkflowNodeData>[]) => {
-      deletedNodes.forEach((node) => {
-        void bridgeCall('removeNode', { node_id: node.id }).catch((error) => {
-          setNodes((existing) => [...existing, node]);
-          setStatusMessage(`Delete failed: ${error instanceof Error ? error.message : 'unknown error'}`);
-        });
+      const removed = new Set(deletedNodes.map((node) => node.id));
+      if (removed.size === 0) return;
+      setSelectedNodeIds((selected) => selected.filter((node) => !removed.has(node)));
+      void bridgeCall('removeNode', { node_ids: [...removed] }).catch((error) => {
+        void refreshGraph();
+        setStatusMessage(`Delete failed: ${error instanceof Error ? error.message : 'unknown error'}`);
       });
     },
-    [setNodes]
+    [refreshGraph]
   );
 
   const onNodeContextMenu = useCallback((event: MouseEvent, node: Node<WorkflowNodeData>) => {
@@ -839,7 +837,9 @@ function AppContent() {
 
   const applyGraphUpdate = useCallback(
     (payload: GraphUpdatePayload) => {
-      console.log('[App] applyGraphUpdate called with payload:', JSON.stringify(payload));
+      if (payload.link_status) setLinkStatus(payload.link_status);
+      if (payload.graph?.wrapper !== undefined) setWrapper(payload.graph.wrapper);
+      if (payload.graph?.groups) setGroups(payload.graph.groups);
       payload.nodes?.forEach((node) => {
         if (typeof node.x !== 'undefined' && typeof node.y !== 'undefined') {
           opQueueRef.current.clearPendingPosition(node.id);
@@ -852,7 +852,10 @@ function AppContent() {
       if (payload.links) {
         console.log('[App] Processing links update, nodes count:', payload.nodes?.length);
         const adapted = adaptBackendGraph(payload);
-        setNodes(adapted.nodes);
+        setNodes((existing) => {
+          const selected = new Set(existing.filter((node) => node.selected).map((node) => node.id));
+          return adapted.nodes.map((node) => ({ ...node, selected: selected.has(node.id) }));
+        });
         setEdges(adapted.edges);
         return;
       }
@@ -891,144 +894,82 @@ function AppContent() {
   );
 
   useEffect(() => {
+    if (isHomeView) return;
     let mounted = true;
-    let socketRef: SocketLike | null = null;
-    let clientId: string | undefined;
-    let disconnectRequested = false;
-
-    console.log('[App] Setting up socket event handlers');
-
-    const onGraphUpdate = (payload: GraphUpdatePayload) => {
-      console.log('[App] Received graph_update:', payload);
-      if (payload.link_status) setLinkStatus(payload.link_status);
-      applyGraphUpdate(payload);
-    };
-    const onInitialState = (payload: BackendNodeLinkGraph) => {
-      if (payload.link_status) setLinkStatus(payload.link_status);
-      console.log('[App] Received initial_state:', JSON.stringify(payload));
-      const adapted = adaptBackendGraph(payload);
-      console.log('[App] Adapted nodes:', adapted.nodes.length, 'edges:', adapted.edges.length);
-      setNodes(adapted.nodes);
-      setEdges(adapted.edges);
-    };
-    const onStatusChange = (payload: NodeStatusPayload) => {
-      console.log('[App] Received status_change:', payload);
-      if (!payload.node_id || !payload.status) return;
-      opQueueRef.current.clearPendingStatus('node', payload.node_id);
-      setNodes((existing) =>
-        existing.map((node) =>
-          node.id === payload.node_id ? { ...node, data: { ...node.data, status: payload.status ?? node.data.status } } : node
-        )
-      );
-    };
-    const onNodeReady = (payload: NodeReadyPayload) => {
-      console.log('[App] Received node_ready:', payload);
-      if (!payload.node_id) return;
-      opQueueRef.current.clearPendingStatus('node', payload.node_id);
-      setNodes((existing) =>
-        existing.map((node) =>
-          node.id === payload.node_id && node.data.status !== 'running'
-            ? { ...node, data: { ...node.data, status: 'run' } }
-            : node
-        )
-      );
-    };
-    const onRunComplete = (payload: RunCompletePayload) => {
-      console.log('[App] Received run_complete:', payload);
-      setStatusMessage(payload.run_id ? `Run ${payload.run_id} complete.` : 'Run complete.');
-      void refreshGraph();
-    };
-
-    const disconnectClientBestEffort = () => {
-      if (disconnectRequested || !clientId) return;
-      disconnectRequested = true;
-      void bridgeCall('clientDisconnect', { client_type: 'gui', client_id: clientId }).catch(() => {
-        // Best-effort disconnect path during app shutdown.
+    let subscription: SocketLike | undefined;
+    const executions = runSockets.current;
+    void connectWorkspaceSocket('web', (socket) => {
+      subscription = socket;
+      socket.on('initial_state', applyGraphUpdate);
+      socket.on('graph_update', applyGraphUpdate);
+      socket.on('edge_readiness', (payload: { edges: string[] }) => {
+        const ready = new Set(payload.edges);
+        setEdges((existing) => existing.map((edge) => ({ ...edge, animated: ready.has(edge.id) })));
       });
-    };
-
-    const onWindowBeforeUnload = () => {
-      disconnectClientBestEffort();
-    };
-
-    window.addEventListener('beforeunload', onWindowBeforeUnload);
-
-    void connectWorkspaceSocket(async (socket) => {
-      const context = getLaunchContext();
-      const socketSid = (socket as SocketLike & { id?: string }).id;
-      if (!context.workfilePath || !socketSid) return;
-
-      try {
-        const response = await bridgeCall<ClientConnectResult>('clientConnect', {
-          socketio_sid: socketSid,
-          workfile_path: context.workfilePath,
-          client_type: 'gui'
-        });
-        clientId = response.client_id;
-      } catch {
-        // Keep websocket active even if bridge registration fails.
-      }
+      socket.on('status_change', (payload: NodeStatusPayload) => {
+        if (!payload.node_id || !payload.status) return;
+        setNodes((existing) => existing.map((node) =>
+          node.id === payload.node_id
+            ? { ...node, data: { ...node.data, status: payload.status ?? node.data.status } }
+            : node
+        ));
+      });
     }).then((socket) => {
-      if (!mounted || !socket) {
-        console.log('[App] Socket connection aborted - mounted:', mounted, 'socket:', socket);
-        socket?.disconnect();
-        return;
-      }
-
-      console.log('[App] Socket connected, registering event handlers');
-      socketRef = socket;
-      socket.on('initial_state', onInitialState);
-      socket.on('graph_update', onGraphUpdate);
-      socket.on('status_change', onStatusChange);
-      socket.on('node_ready', onNodeReady);
-      socket.on('run_complete', onRunComplete);
-      
-      // Debug: also listen for ANY event to catch everything
-      const socketWithAny = socket as SocketLike & { onAny: (handler: (eventName: string, ...args: any[]) => void) => void };
-      if (socketWithAny.onAny) {
-        socketWithAny.onAny((eventName, ...args) => {
-          console.log('[App] Socket received event:', eventName, args);
-        });
-      }
-      
-      console.log('[App] Event handlers registered successfully');
+      if (!mounted) socket.disconnect();
+    }).catch((error: Error) => {
+      if (mounted) setStatusMessage(error.message);
     });
-
     return () => {
       mounted = false;
-      window.removeEventListener('beforeunload', onWindowBeforeUnload);
-      disconnectClientBestEffort();
-      if (!socketRef) return;
-      socketRef.off('initial_state', onInitialState);
-      socketRef.off('graph_update', onGraphUpdate);
-      socketRef.off('status_change', onStatusChange);
-      socketRef.off('node_ready', onNodeReady);
-      socketRef.off('run_complete', onRunComplete);
-      socketRef.disconnect();
+      subscription?.disconnect();
+      executions.forEach((socket) => socket.disconnect());
+      executions.clear();
     };
-  }, [applyGraphUpdate, refreshGraph, setNodes, setEdges]);
+  }, [applyGraphUpdate, isHomeView, setEdges, setNodes]);
 
   const handleStopRuns = useCallback(async () => {
     try {
       await opQueueRef.current.flush();
-      await bridgeCall('stopRuns');
-      setStatusMessage('Stop requested for active runs.');
+      const result = await bridgeCall<{ killed: number; errors: string[] }>('stopRuns', { nodes: selectedNodeIds });
+      setStatusMessage(result.errors.length ? result.errors.join(', ') : `Stopped ${result.killed} subprocesses.`);
     } catch (error) {
       setStatusMessage(`Stop failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
-  }, []);
-
-  const handleRunWorkflow = useCallback(async () => {
-    try {
-      await opQueueRef.current.flush();
-      await bridgeCall('runWorkflow', { nodes: selectedNodeIds });
-      setStatusMessage(selectedNodeIds.length > 0 ? `Running selected nodes (${selectedNodeIds.length})...` : 'Running full pipeline...');
-    } catch (error) {
-      setStatusMessage(`Run failed: ${error instanceof Error ? error.message : 'unknown error'}`);
-    }
   }, [selectedNodeIds]);
 
+  const handleRunWorkflow = useCallback(async () => {
+    let subscription: SocketLike | undefined;
+    try {
+      await opQueueRef.current.flush();
+      subscription = await connectWorkspaceSocket('runner', (socket) => {
+        runSockets.current.add(socket);
+        socket.on('run_complete', (result: RunCompletePayload) => {
+          const details = Object.entries(result.failed ?? {}).map(([node, reason]) => `${node}: ${reason}`);
+          setStatusMessage(result.ok ? 'Execution complete.' : result.error ?? details.join(', '));
+          runSockets.current.delete(socket);
+          socket.disconnect();
+          void refreshGraph();
+        });
+        socket.on('disconnect', () => {
+          if (runSockets.current.delete(socket)) setStatusMessage('Execution result connection closed.');
+        });
+      });
+      setStatusMessage('Execution requested.');
+      await bridgeCall('runWorkflow', { nodes: selectedNodeIds, socketio_sid: subscription.id });
+    } catch (error) {
+      if (subscription) {
+        runSockets.current.delete(subscription);
+        subscription.disconnect();
+      }
+      setStatusMessage(`Run failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+    }
+  }, [refreshGraph, selectedNodeIds]);
+
   const handleUpdateWrapper = useCallback(async () => {
+    if (draftWrapper === wrapper) {
+      setIsEditingWrapper(false);
+      return;
+    }
     try {
       await bridgeCall('updateWrapper', { wrapper: draftWrapper });
       setWrapper(draftWrapper);
@@ -1037,60 +978,31 @@ function AppContent() {
     } catch (error) {
       setStatusMessage(`Wrapper update failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
-  }, [draftWrapper]);
+  }, [draftWrapper, wrapper]);
 
-  const handleClearStatuses = useCallback(async () => {
+  const handleClearOutput = useCallback(async () => {
+    const nodeIds = selectedNodeIds.length ? selectedNodeIds : nodes.map((node) => node.id);
+    if (nodeIds.length === 0) return;
     try {
-      const nodeIdsToClearing = selectedNodeIds.length > 0 ? selectedNodeIds : nodes.map(n => n.id);
-      
-      // Build status updates for nodes
-      const nodeStatusUpdates = nodeIdsToClearing.map(id => ({
-        element_type: 'node' as const,
-        element_id: id,
-        value: ''
-      }));
-      
-      // Build status updates for edges (only when clearing all)
-      const edgeStatusUpdates = selectedNodeIds.length === 0 ? edges.map(e => ({
-        element_type: 'edge' as const,
-        element_id: e.id,
-        value: ''
-      })) : [];
-      
-      const allStatusUpdates = [...nodeStatusUpdates, ...edgeStatusUpdates];
-      
-      // Clear UI state optimistically
-      setNodes((existing) =>
-        existing.map((node) =>
-          nodeIdsToClearing.includes(node.id)
-            ? { ...node, data: { ...node.data, status: '' as WorkforceStatus } }
-            : node
-        )
-      );
-      
-      if (selectedNodeIds.length === 0) {
-        setEdges((existing) =>
-          existing.map((edge) => ({
-            ...edge,
-            data: { ...edge.data, status: '' }
-          }))
-        );
-      }
-      
-      // Send batch status updates
-      await bridgeCall('updateStatuses', { updates: allStatusUpdates });
-      
-      // Remove logs for cleared nodes
-      await bridgeCall('removeNodeLogs', { node_ids: nodeIdsToClearing });
-      
-      const message = selectedNodeIds.length > 0
-        ? `Cleared ${nodeIdsToClearing.length} node status(es) and logs`
-        : 'Cleared all statuses and logs';
-      setStatusMessage(message);
+      await bridgeCall('removeNodeLogs', { node_ids: nodeIds });
+      setSelectedNodeLog(undefined);
+      setStatusMessage('Output cleared.');
     } catch (error) {
       setStatusMessage(`Clear failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
-  }, [selectedNodeIds, nodes, edges, setNodes, setEdges]);
+  }, [nodes, selectedNodeIds]);
+
+  const handleOpenNodeWorkfiles = useCallback(async () => {
+    if (!selectedNodeIds[0]) return;
+    try {
+      const result = await bridgeCall<{ workspaces: { url: string }[] }>(
+        'openNodeWorkfiles', { node_id: selectedNodeIds[0] }
+      );
+      result.workspaces.forEach(({ url }) => window.open(url, '_blank', 'noopener'));
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Could not open workfile');
+    }
+  }, [selectedNodeIds]);
 
   const handleAddNodeAtPosition = useCallback(
     (position: { x: number; y: number }) => {
@@ -1148,10 +1060,9 @@ function AppContent() {
 
       return [
         { id: 'queued', label: 'Set status: queued', onSelect: () => setNodeStatus('run') },
-        { id: 'running', label: 'Set status: running', onSelect: () => setNodeStatus('running') },
         { id: 'complete', label: 'Set status: complete', onSelect: () => setNodeStatus('ran') },
         { id: 'failed', label: 'Set status: failed', onSelect: () => setNodeStatus('fail') },
-        { id: 'clear-status', label: 'Clear status', onSelect: () => void handleClearStatuses() },
+        { id: 'clear-status', label: 'Clear status', onSelect: () => setNodeStatus('idle') },
         {
           id: 'delete-node',
           label: 'Delete node',
@@ -1255,6 +1166,38 @@ function AppContent() {
              Home
            </button>
             <div style={{ display: 'flex', gap: 8 }}>
+            <select
+              aria-label="Select group"
+              value={selectedGroup}
+              onChange={(event) => {
+                const group = event.target.value;
+                const members = new Set(groups[group] ?? []);
+                setSelectedGroup(group);
+                setSelectedNodeIds([...members]);
+                setNodes((existing) => existing.map((node) => ({ ...node, selected: members.has(node.id) })));
+              }}
+            >
+              <option value="">Groups</option>
+              {Object.keys(groups).sort().map((group) => <option key={group}>{group}</option>)}
+            </select>
+            <button
+              disabled={!selectedNodeIds.length}
+              onClick={() => {
+                const name = window.prompt('Group name')?.trim();
+                if (name) void bridgeCall('addGroup', { group_id: name, node_ids: selectedNodeIds })
+                  .catch((error: Error) => setStatusMessage(error.message));
+              }}
+            >
+              Add group
+            </button>
+            <button
+              disabled={!selectedGroup || !(selectedGroup in groups)}
+              onClick={() => void bridgeCall('removeGroup', { group_id: selectedGroup })
+                .then(() => setSelectedGroup(''))
+                .catch((error: Error) => setStatusMessage(error.message))}
+            >
+              Remove group
+            </button>
             <button
               onClick={() => void handleRunWorkflow()}
               style={{
@@ -1286,7 +1229,7 @@ function AppContent() {
               Stop
             </button>
             <button
-              onClick={() => void handleClearStatuses()}
+              onClick={() => void handleClearOutput()}
               style={{
                 background: '#334155',
                 border: 'none',
@@ -1385,7 +1328,24 @@ function AppContent() {
               }
               if (event.key === 'c' || event.key === 'C') {
                 event.preventDefault();
-                void handleClearStatuses();
+                void handleClearOutput();
+              }
+              switch (event.key.toLowerCase()) {
+                case 'd':
+                  event.preventDefault();
+                  onNodesDelete(nodes.filter((node) => selectedNodeIds.includes(node.id)));
+                  break;
+                case 'w':
+                  event.preventDefault();
+                  setDraftWrapper(wrapper);
+                  setIsEditingWrapper(true);
+                  break;
+                case 'e':
+                  if (selectedNodeIds[0]) startInlineEditingNode(selectedNodeIds[0]);
+                  break;
+                case 'o':
+                  void handleOpenNodeWorkfiles();
+                  break;
               }
             }}
             fitView

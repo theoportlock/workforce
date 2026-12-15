@@ -4,75 +4,49 @@
 Architecture
 ============
 
-Workforce is a graph-based workflow system. A Flask and Socket.IO server is
-authoritative for a loaded GraphML workfile; the React Flow web frontend and the
-CLI are clients of that server. Multiple users can edit and run the same
-worksession.
+The Flask and Socket.IO server hosts multiple isolated workspaces. The React
+Flow editor and CLI share its workspace API. The default bind address is
+``127.0.0.1:5049``. Clients that can reach the server can edit workflows and
+execute commands with the server account's privileges.
 
-Authoritative state
--------------------
-
-``ServerContext`` owns the in-memory graph, active runs, and client updates.
-Every graph mutation is queued through ``ServerContext.enqueue()`` and processed
-by ``server/queue.py``. This serializes mutations, keeps clients consistent,
-and prevents direct GraphML or in-memory edits from bypassing the server.
-
-The server runs on port 5049 by default. It hosts worksessions loaded from
-GraphML workfiles and broadcasts graph changes to connected clients.
-
-Execution model
+Workspace state
 ---------------
 
-Every execution has an active, run-induced subgraph stored with its run ID.
-Only nodes in that subgraph may change state, and only edges whose two endpoints
-are in it can propagate scheduling. This prevents a subset run from affecting
-the rest of the workfile.
+A workspace owns its in-memory graph, mutation queue, graph worker, event bus,
+output queue, subscriptions, and subprocess records. Graph edits, execution
+enrolment, and subprocess results are processed in queue order. Clients can
+reload the current graph through REST.
 
-Starting nodes are chosen as follows:
+Linked workspaces atomically save edits and execution changes to their YAML
+workfile. If the link breaks, clients can keep editing and save to a new path.
+A direct workfile invocation starts in a temporary workspace with fresh state.
+Its optional ``-o`` workfile saves a separate executable snapshot.
 
-1. A supplied subset is run as its induced subgraph.
-2. Without a subset, selected nodes are used as the starting nodes.
-3. With no selection, failed nodes are selected.
-4. If no nodes have failed, nodes with in-degree zero in the relevant graph are
-   started.
+Execution and scheduling
+------------------------
 
-The state machine is ``""`` → ``run`` → ``running`` → ``ran``. A running node
-may move to ``fail``; a failed node may move back to ``run``. Other transitions
-are invalid.
+A selection enables the edges between its nodes. Overlapping selections share
+the union of enabled edges and can join a node already enrolled or executing.
+An incoming activation can dispatch the target once all enabled blocking edges
+are satisfied. Dispatch consumes pending incoming activations. Feedback edges
+can reactivate a node after it settles.
 
-Scheduling
-----------
+The usual node lifecycle is ``idle``, ``ready``, ``run``, ``running``, and
+``ran``. A nonzero exit moves the node to ``fail`` and skips waiting nodes
+downstream. Independent branches can finish. A caller receives its own
+terminal result once its selected nodes have settled.
 
-Changing a node to ``run`` starts it. Workforce records its PID, exit code,
-stdout, and stderr as node attributes. On success the server emits a ``ran``
-change for that run and marks outgoing active-subgraph edges ``ready``.
+Subprocesses
+------------
 
-Each ready edge prompts a check of its target. The target becomes ``run`` when
-all incoming blocking edges are ready. The ready flags on the consumed incoming
-edges are then cleared and the same cycle continues. Non-blocking edges are not
-prerequisites: all incoming *blocking* edges must be ready, but an arriving
-non-blocking edge need not wait for other non-blocking edges.
+The engine launches and monitors processes outside the graph worker. The
+worker checks each returned process identity against its current node before
+applying the result. The server records active PIDs in memory and returns node
+output through scoped Socket.IO subscriptions.
 
-Loops
------
-
-The graph need not be acyclic. Workforce supports loops, including loops that
-re-trigger work through non-blocking edges. Because repeated triggers can
-continue indefinitely, termination belongs to the workflow's commands or graph
-design. Loop support does not relax run boundaries: an edge outside the active
-subgraph never causes state changes or execution.
-
-Command wrappers
-----------------
-
-Before local shell execution, a wrapper is applied deterministically. A wrapper
-containing ``{}`` uses ``wrapper.replace("{}", cmd)``; otherwise the wrapper is
-concatenated with the command.
-
-Frontend
---------
-
-The Vite-built React Flow frontend is a projection of server state. It edits
-nodes and edges, launches runs, and receives real-time changes through
-Socket.IO. Rebuild it explicitly with ``./build-frontend.sh`` after frontend
-changes.
+The built-in Bash wrapper passes each command as one argument. Custom graph
+wrappers substitute the command verbatim and an optional request wrapper
+substitutes the graph-wrapped command. The worker captures the wrapper and
+environment when it first enrols a node. Commands start in the directory of the
+linked or source workfile when one is available. A nested workfile uses the
+reachable server endpoint supplied through ``WORKFORCE_URL``.

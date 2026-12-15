@@ -9,7 +9,7 @@ def test_batch_position_update():
     """Test that edit_node_positions_in_graph updates multiple nodes."""
     # Use a path that doesn't exist yet - load_graph will create it
     with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, 'test.graphml')
+        path = os.path.join(tmpdir, 'test.wf')
         
         # Create graph with 3 nodes
         result1 = graph.add_node_to_graph(path, "Node A", 0, 0)
@@ -35,18 +35,18 @@ def test_batch_position_update():
         
         # Verify positions were updated
         G = graph.load_graph(path)
-        assert G.nodes[node_a]["x"] == "100"
-        assert G.nodes[node_a]["y"] == "200"
-        assert G.nodes[node_b]["x"] == "150"
-        assert G.nodes[node_b]["y"] == "250"
-        assert G.nodes[node_c]["x"] == "200"
-        assert G.nodes[node_c]["y"] == "300"
+        assert G.nodes[node_a]["x"] == 100
+        assert G.nodes[node_a]["y"] == 200
+        assert G.nodes[node_b]["x"] == 150
+        assert G.nodes[node_b]["y"] == 250
+        assert G.nodes[node_c]["x"] == 200
+        assert G.nodes[node_c]["y"] == 300
 
 
 def test_batch_position_update_with_missing():
     """Test batch update handles missing nodes gracefully."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, 'test.graphml')
+        path = os.path.join(tmpdir, 'test.wf')
         
         # Create graph with 2 nodes
         result1 = graph.add_node_to_graph(path, "Node A", 0, 0)
@@ -71,14 +71,14 @@ def test_batch_position_update_with_missing():
         
         # Verify valid positions were still updated
         G = graph.load_graph(path)
-        assert G.nodes[node_a]["x"] == "100"
-        assert G.nodes[node_b]["x"] == "200"
+        assert G.nodes[node_a]["x"] == 100
+        assert G.nodes[node_b]["x"] == 200
 
 
 def test_batch_position_single_operation():
     """Test batch update works with single file load/save."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, 'test.graphml')
+        path = os.path.join(tmpdir, 'test.wf')
         
         # Create 5 nodes
         nodes = []
@@ -97,8 +97,8 @@ def test_batch_position_single_operation():
         # Verify all positions are correct
         G = graph.load_graph(path)
         for i, nid in enumerate(nodes):
-            assert G.nodes[nid]["x"] == str(i * 100)
-            assert G.nodes[nid]["y"] == str(i * 200)
+            assert G.nodes[nid]["x"] == i * 100
+            assert G.nodes[nid]["y"] == i * 200
 
 
 if __name__ == "__main__":

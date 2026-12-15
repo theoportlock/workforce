@@ -225,15 +225,13 @@ def _post(base_url: str, endpoint: str, payload: dict | None = None, retry_on_co
 
 
 
-def shell_quote_multiline(script: str) -> str:
-    """Escape single quotes in shell scripts for safe execution."""
-    return script.replace("'", "'\\''")
-
-
 def default_workfile() -> str | None:
-    """Return ./Workfile if it exists, else None."""
-    path = os.path.join(os.getcwd(), "Workfile")
-    return path if os.path.exists(path) else None
+    """Return the default workfile in the invocation directory."""
+    for name in ("Workfile.wf", "Workfile"):
+        path = os.path.join(os.getcwd(), name)
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def get_absolute_path(path: str) -> str:
@@ -258,9 +256,9 @@ def ensure_workfile(path: str | None = None) -> str:
     if existing:
         return os.path.abspath(existing)
 
-    fd, temp_path = tempfile.mkstemp(prefix="workforce_tmp_", suffix=".wf.graphml")
+    fd, temp_path = tempfile.mkstemp(prefix="workforce_tmp_", suffix=".wf")
     os.close(fd)
-    # Remove the empty file so the first load can create a valid GraphML
+    # Reserve a unique path for the workspace writer.
     try:
         os.unlink(temp_path)
     except FileNotFoundError:

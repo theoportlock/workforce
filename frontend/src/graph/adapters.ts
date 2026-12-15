@@ -3,6 +3,8 @@ import { BackendNodeLinkGraph, WorkforceStatus, WorkflowNodeData } from './types
 
 const statusLabelMap: Record<WorkforceStatus, string> = {
   '': 'idle',
+  idle: 'idle',
+  ready: 'waiting',
   run: 'queued',
   running: 'running',
   ran: 'complete',
@@ -11,6 +13,8 @@ const statusLabelMap: Record<WorkforceStatus, string> = {
 
 export const statusColorMap: Record<WorkforceStatus, string> = {
   '': '#B0BEC5',
+  idle: '#B0BEC5',
+  ready: '#CBD5E1',
   run: '#BBDEFB',
   running: '#BBDEFB',
   ran: '#C8E6C9',
@@ -53,7 +57,7 @@ export function adaptBackendGraph(data: BackendNodeLinkGraph): {
 } {
   return {
     nodes: data.nodes.map((node) => {
-      const label = node.command ?? node.label ?? node.id;
+      const label = node.name ?? node.command ?? node.label ?? node.id;
       return {
         id: node.id,
         type: 'workflowNode',

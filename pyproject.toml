@@ -29,6 +29,7 @@ classifiers = [
 
 dependencies = [
   "networkx",
+    "PyYAML",
   "flask",
   "flask-socketio",
   "python-socketio",

@@ -2,7 +2,7 @@
 Usage
 =====
 
-Workforce stores workflow graphs in GraphML workfiles. The browser editor and
+Workforce stores workflow graphs in executable YAML workfiles. The browser editor and
 CLI share the server's workspace registry. Run ``workforce`` to see the commands.
 
 Starting and loading work
@@ -11,7 +11,7 @@ Starting and loading work
 .. code-block:: bash
 
    workforce server up
-   workforce server load ./Workfile --name analysis
+   workforce server load ./Workfile.wf --name analysis
    workforce open analysis
    workforce status analysis
 
@@ -20,6 +20,10 @@ workspace resolves, it opens the server index. Use ``workforce server up
 --foreground`` to keep the server attached to the terminal and ``workforce
 server down`` to request shutdown. ``server start`` and ``server stop`` are
 aliases.
+
+Use ``workforce server up --host <address>`` to bind explicitly to a network
+interface. Every client that can reach that interface can edit and execute
+workflows under the server account.
 
 Workspace arguments accept a workfile path, an ID printed by ``server load``, or
 a workspace URL. Paths resolve from the invocation directory on the selected
@@ -30,7 +34,7 @@ The default endpoint is ``http://127.0.0.1:5049``. Select another endpoint
 with ``--server-url``, ``WORKFORCE_URL``, or its legacy alias
 ``WORKFORCE_SERVER_URL``, in that order. A workspace URL selects its own
 endpoint. Commands with an optional workspace use ``WORKFORCE_WORKSPACE``,
-``WORKFORCE_WORKSESSION``, then an existing ``./Workfile``.
+``WORKFORCE_WORKSESSION``, then an existing ``./Workfile.wf``.
 
 Server management
 -----------------
@@ -40,7 +44,7 @@ Server management
    workforce server load -r workfiles.txt
    workforce server unload analysis
    workforce server ps
-   workforce server top -n 2
+   workforce server top analysis -n 2
 
 A load list contains one workfile path per line. Relative paths are relative
 to the list file. Blank lines and comment lines beginning with ``#`` are ignored.
@@ -52,9 +56,9 @@ Workspace management
 
 .. code-block:: bash
 
-   workforce space new ./draft.graphml
-   workforce space save ./draft.graphml ./saved.graphml
-   workforce space ps ./saved.graphml
+   workforce space new ./draft.wf
+   workforce space save ./draft.wf ./saved.wf
+   workforce space ps ./saved.wf
 
 ``space new`` also accepts an ID for an unlinked workspace. ``space save``
 writes and relinks an existing workspace while preserving its ID. Use it to
@@ -66,17 +70,39 @@ Running and editing workflows
 
 .. code-block:: bash
 
-   workforce space run ./Workfile
+   workforce space run ./Workfile.wf
    workforce run analysis --nodes node1 node2
    workforce analysis
 
-``run`` aliases ``space run``. The bare shorthand accepts an already registered
-ID. Use ``--nodes`` for an induced subgraph and ``--wrapper`` for a legacy
-wrapper override. In this release, browser runs launch the legacy runner on
-the server and CLI runs launch it on the invoking machine.
+``run`` aliases ``space run``. Use ``--nodes`` for an explicit subgraph,
+``--group`` for a named selection, ``--until`` for a node and its ancestors, or
+``--from`` for the descendants of one or more nodes. Stop all running nodes or
+use ``space stop analysis --group quality`` to stop a group. The CLI prints node
+output and exits with the result of its selection.
 
-Use ``open`` in place of the former ``web`` command. Edit nodes and edges in the
-browser editor. Double-click the canvas to add a node, double-click a node to
-edit its command, and drag between handles to connect nodes. YAML workfiles,
-direct workfile execution, and graph-editing CLI commands are planned for
-later milestones.
+Run an executable workfile directly to start with fresh execution state.
+Use ``-o`` to save its results in a separate YAML workfile.
+
+.. code-block:: bash
+
+   DATA=inputs.tsv ./Workfile.wf -o results.wf
+   workforce ./Workfile.wf --wrapper 'cd /work && {}'
+
+YAML workfiles can be reviewed and edited as text. Use ``workforce convert
+legacy.graphml Workfile.wf`` to migrate an existing GraphML file. The converter
+creates a new executable file and preserves the input.
+
+Editing a linked workspace
+--------------------------
+
+Double-click the canvas to add a node, double-click a node to edit its command,
+and drag between handles to connect nodes. Press ``w`` to edit the wrapper
+or ``c`` to clear captured output. CLI operations use the same workspace.
+
+.. code-block:: bash
+
+   workforce node add analysis 'echo first' --id first -x 100 -y 100
+   workforce node add analysis 'echo second' --id second --after first
+   workforce group add analysis first second --id quality
+   workforce space run analysis --group quality
+   workforce node status analysis --id second

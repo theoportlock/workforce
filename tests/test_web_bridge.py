@@ -31,7 +31,7 @@ def test_get_graph_dispatches_get(monkeypatch):
     }
 
 
-def test_update_node_command_maps_command_to_label(monkeypatch):
+def test_update_node_command_uses_command_endpoint(monkeypatch):
     bridge = WebBridge(server_url="http://127.0.0.1:5049", workspace_id="ws_abc12345")
     called = {}
 
@@ -55,8 +55,8 @@ def test_update_node_command_maps_command_to_label(monkeypatch):
 
     assert response["ok"] is True
     assert called["base_url"] == "http://127.0.0.1:5049/workspace/ws_abc12345"
-    assert called["endpoint"] == "/edit-node-label"
-    assert called["payload"] == {"node_id": "n1", "label": "echo hi"}
+    assert called["endpoint"] == "/edit-node-command"
+    assert called["payload"] == {"node_id": "n1", "command": "echo hi"}
 
 
 def test_update_status_dispatches_to_edit_status(monkeypatch):
@@ -327,39 +327,12 @@ def test_make_event_envelope_shape():
     }
 
 
-def test_get_runs_and_get_clients_dispatch_get(monkeypatch):
-    bridge = WebBridge(server_url="http://127.0.0.1:5049", workspace_id="ws_abc12345")
-    calls = []
-
-    def fake_get(base_url, endpoint):
-        calls.append((base_url, endpoint))
-        return {"ok": True}
-
-    monkeypatch.setattr("workforce.web.bridge._get_json", fake_get)
-
-    runs_response = bridge.handle_request(
-        {
-            "id": "runs-1",
-            "method": "getRuns",
-            "params": {},
-            "protocolVersion": PROTOCOL_VERSION,
-        }
-    )
-    clients_response = bridge.handle_request(
-        {
-            "id": "clients-1",
-            "method": "getClients",
-            "params": {},
-            "protocolVersion": PROTOCOL_VERSION,
-        }
-    )
-
-    assert runs_response["ok"] is True
-    assert clients_response["ok"] is True
-    assert calls == [
-        ("http://127.0.0.1:5049/workspace/ws_abc12345", "/runs"),
-        ("http://127.0.0.1:5049/workspace/ws_abc12345", "/clients"),
-    ]
+def test_get_clients_dispatches_get(monkeypatch):
+    captured = []
+    monkeypatch.setattr("workforce.web.bridge._get_json", lambda url, endpoint: captured.append(endpoint) or {})
+    bridge = WebBridge(server_url="http://localhost:5049", workspace_id="workspace")
+    assert bridge.handle_request({"id": "clients", "method": "getClients"})["ok"]
+    assert captured == ["/clients"]
 
 
 def test_update_status_validation_error_message():

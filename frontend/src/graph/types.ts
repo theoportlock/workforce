@@ -1,8 +1,9 @@
-export type WorkforceStatus = '' | 'run' | 'running' | 'ran' | 'fail';
+export type WorkforceStatus = '' | 'idle' | 'ready' | 'run' | 'running' | 'ran' | 'fail';
 
 export interface BackendGraphNode {
   id: string;
   label: string;
+  name?: string;
   x?: string | number;
   y?: string | number;
   status?: WorkforceStatus;
@@ -26,6 +27,7 @@ export interface BackendNodeLinkGraph {
   link_status?: "unlinked" | "linked" | "broken";
   graph?: {
     wrapper?: string;
+    groups?: Record<string, string[]>;
   };
 }
 
