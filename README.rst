@@ -48,7 +48,7 @@ Load and run a linked GraphML workspace from the CLI.
 .. code-block:: bash
 
    workforce server up
-   workforce space load ./Workfile --name analysis
+   workforce server load ./Workfile --name analysis
    workforce space run analysis
    workforce run analysis --nodes node1
    workforce status analysis

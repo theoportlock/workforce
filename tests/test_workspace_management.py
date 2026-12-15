@@ -115,13 +115,17 @@ def test_bulk_load_uses_list_directory_and_continues_after_errors(server, tmp_pa
 
     def request(method, url, **kwargs):
         with app.test_client() as client:
-            response = client.open(urlsplit(url).path, method=method, json=kwargs.get("json"))
+            response = client.open(
+                urlsplit(url).path, method=method, json=kwargs.get("json"), query_string=kwargs.get("params")
+            )
         return SimpleNamespace(
             ok=response.status_code < 400, status_code=response.status_code, json=response.get_json
         )
 
     monkeypatch.setattr(cli.requests, "request", request)
-    assert cli.main(["space", "load", "-r", str(listing)]) == 1
+    assert cli.main(["server", "load", "-r", str(listing)]) == 1
     captured = capsys.readouterr()
     assert captured.out.strip() == str(path)
     assert "missing.graphml" in captured.err
+    assert cli.main(["server", "unload", str(path)]) == 0
+    assert get_context(str(path)) is None

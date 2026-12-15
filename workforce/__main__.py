@@ -286,7 +286,7 @@ def _ps(args):
 def _load(args):
     if args.list_file is not None:
         if args.workfile or args.name is not None or args.autounload:
-            raise UsageError("Use 'space load -r <list-file>' without a workfile, --name, or --autounload")
+            raise UsageError("Use 'server load -r <list-file>' without a workfile, --name, or --autounload")
         directory = os.path.dirname(os.path.abspath(args.list_file))
         with open(args.list_file, encoding="utf-8") as handle:
             entries = [line.strip() for line in handle]
@@ -358,7 +358,7 @@ def _parser():
 
     command(commands, "open", _open, "Open a workspace or the server index").add_argument("workspace", nargs="?")
     command(commands, "status", _status, "Show registered workspaces and workfile links").add_argument("workspace", nargs="?")
-    server = commands.add_parser("server", help="Manage the Workforce server")
+    server = commands.add_parser("server", help="Manage what the server hosts and executes")
     admin = server.add_subparsers(dest="server_command", required=True)
     command(admin, "up", _up, "Start a local Workforce server", ["start"]).add_argument(
         "--foreground", action="store_true"
@@ -368,19 +368,18 @@ def _parser():
     top = command(admin, "top", _ps, "Refresh the process list")
     top.add_argument("workspace", nargs="?")
     top.add_argument("-n", type=_interval, default=2.0, dest="interval", metavar="SECONDS")
-
-    space = commands.add_parser("space", help="Manage workspaces")
-    actions = space.add_subparsers(dest="space_command", required=True)
-    command(actions, "ps", _ps, "List queued and running nodes in a workspace", operation="space_ps").add_argument(
-        "workspace", nargs="?"
-    )
-    load = command(actions, "load", _load, "Register linked GraphML workfiles")
+    load = command(admin, "load", _load, "Register linked GraphML workfiles")
     load.add_argument("workfile", nargs="?")
     load.add_argument("-r", dest="list_file", metavar="LIST_FILE")
     load.add_argument("--name", metavar="ID")
     load.add_argument("--autounload", action="store_true")
-    command(actions, "unload", _unload, "Unload a workspace").add_argument("workspace")
+    command(admin, "unload", _unload, "Remove a workspace from the server").add_argument("workspace")
 
+    space = commands.add_parser("space", help="Manage individual workspace contents and state")
+    actions = space.add_subparsers(dest="space_command", required=True)
+    command(actions, "ps", _ps, "List queued and running nodes in a workspace", operation="space_ps").add_argument(
+        "workspace", nargs="?"
+    )
     for group in (commands, actions):
         _run_arguments(command(group, "run", _run, "Run a linked workspace"))
         command(group, "new", _new, "Create a workspace").add_argument("name_or_path")
