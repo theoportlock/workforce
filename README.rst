@@ -70,8 +70,8 @@ In the web editor, double-click empty canvas to add a node and double-click a
 node to edit it. Drag from a right handle to a left handle to create a blocking
 edge. Shift-right-drag creates a non-blocking edge. Press ``r`` to run, ``d``
 to delete selected nodes, ``w`` to edit the wrapper, ``e`` to edit a node,
-``c`` to clear, and ``o`` to open a ``.wf`` workfile named in a selected
-command.
+``c`` to reset selected nodes to idle (all nodes when none are selected), and
+``o`` to open a ``.wf`` workfile named in a selected command.
 
 Use the ``workforce node``, ``edge``, ``group``, and ``wrapper`` commands to edit
 the same workspace from the CLI.

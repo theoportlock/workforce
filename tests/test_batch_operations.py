@@ -1,6 +1,6 @@
 import networkx as nx
 
-from workforce import edit
+from workforce import edit, workfile
 
 
 def test_batch_status_edit_is_atomic(workflow):
@@ -15,6 +15,22 @@ def test_batch_status_edit_is_atomic(workflow):
     assert graph.edit("edit-statuses", updates=updates).json["count"] == 2
     assert graph.status("A") == "ran"
     assert graph.status("B") == "fail"
+
+
+def test_reset_to_idle_persists_for_the_requested_nodes(workflow):
+    graph = workflow({
+        "A": {"command": "echo A", "status": "ran", "stdout": "A\n"},
+        "B": {"command": "exit 1", "status": "fail"},
+    })
+    reset_a = {"element_type": "node", "element_id": "A", "value": "idle"}
+    reset_b = {**reset_a, "element_id": "B"}
+    assert graph.edit("edit-statuses", updates=[reset_a]).status_code == 200
+    assert graph.status("A") == "idle"
+    assert graph.status("B") == "fail"
+    assert graph.edit("edit-statuses", updates=[reset_a, reset_b]).status_code == 200
+    saved = workfile.load(graph.path)
+    assert [saved.nodes[node]["status"] for node in ("A", "B")] == ["idle", "idle"]
+    assert saved.nodes["A"]["stdout"] == "A\n"
 
 
 def test_batch_output_clear_keeps_command_and_is_atomic():

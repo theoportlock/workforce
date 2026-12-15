@@ -135,7 +135,6 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       editEdgeType: { path: '/edit-edge-type' },
       updateStatus: { path: '/edit-status' },
       updateStatuses: { path: '/edit-statuses' },
-      removeNodeLogs: { path: '/remove-node-logs' },
       updateWrapper: { path: '/edit-wrapper' },
       runWorkflow: { path: '/run' },
       stopRuns: { path: '/stop' },
@@ -597,7 +596,6 @@ function AppContent() {
 
   useOnSelectionChange({
     onChange: ({ nodes: selectedNodes }) => {
-      if (selectedNodes.length === 0) return;
       const nextSelectedNodeIds = selectedNodes.map((node) => node.id);
       setSelectedNodeIds((currentSelectedNodeIds) => {
         if (
@@ -980,17 +978,38 @@ function AppContent() {
     }
   }, [draftWrapper, wrapper]);
 
-  const handleClearOutput = useCallback(async () => {
+  const handleClearStatus = useCallback(async () => {
     const nodeIds = selectedNodeIds.length ? selectedNodeIds : nodes.map((node) => node.id);
     if (nodeIds.length === 0) return;
     try {
-      await bridgeCall('removeNodeLogs', { node_ids: nodeIds });
-      setSelectedNodeLog(undefined);
-      setStatusMessage('Output cleared.');
+      await opQueueRef.current.flush();
+      await bridgeCall('updateStatuses', {
+        updates: nodeIds.map((id) => ({ element_type: 'node', element_id: id, value: 'idle' }))
+      });
+      setStatusMessage(`Set ${nodeIds.length} ${nodeIds.length === 1 ? 'node' : 'nodes'} to idle.`);
     } catch (error) {
       setStatusMessage(`Clear failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
   }, [nodes, selectedNodeIds]);
+
+  useEffect(() => {
+    if (isHomeView || isEditingWrapper) return;
+
+    const onClearShortcut = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key.toLowerCase() !== 'c' || event.defaultPrevented || event.repeat
+        || event.ctrlKey || event.metaKey || event.altKey
+      ) return;
+      if (event.target instanceof HTMLElement && (
+        event.target.isContentEditable || event.target.closest('input, textarea, select')
+      )) return;
+      event.preventDefault();
+      void handleClearStatus();
+    };
+
+    window.addEventListener('keydown', onClearShortcut);
+    return () => window.removeEventListener('keydown', onClearShortcut);
+  }, [handleClearStatus, isHomeView, isEditingWrapper]);
 
   const handleOpenNodeWorkfiles = useCallback(async () => {
     if (!selectedNodeIds[0]) return;
@@ -1229,7 +1248,9 @@ function AppContent() {
               Stop
             </button>
             <button
-              onClick={() => void handleClearOutput()}
+              onClick={() => void handleClearStatus()}
+              title="Set node status to idle (C)"
+              aria-keyshortcuts="C"
               style={{
                 background: '#334155',
                 border: 'none',
@@ -1325,10 +1346,6 @@ function AppContent() {
               if (event.key === 'r' || event.key === 'R') {
                 event.preventDefault();
                 void handleRunWorkflow();
-              }
-              if (event.key === 'c' || event.key === 'C') {
-                event.preventDefault();
-                void handleClearOutput();
               }
               switch (event.key.toLowerCase()) {
                 case 'd':

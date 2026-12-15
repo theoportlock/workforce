@@ -97,7 +97,8 @@ Editing a linked workspace
 
 Double-click the canvas to add a node, double-click a node to edit its command,
 and drag between handles to connect nodes. Press ``w`` to edit the wrapper
-or ``c`` to clear captured output. CLI operations use the same workspace.
+or ``c`` to set the selected nodes to idle. With no selection, ``c`` resets every
+node. CLI operations use the same workspace.
 
 .. code-block:: bash
 

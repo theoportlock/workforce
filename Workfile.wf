@@ -7,13 +7,19 @@ nodes:
     pos:
       x: 293.8928968148841
       y: 70.61770492321578
-    status: ran
+    status: idle
+    errcode: 0
+    stdout: ''
+    stderr: ''
   cf7bb102-eb38-442a-bbdf-6a688802514a:
     command: touch example.txt
     pos:
       x: 116.86627982824456
       y: 163.07120216639103
-    status: ran
+    status: idle
+    errcode: 0
+    stdout: ''
+    stderr: ''
   db544d08-ecf3-4c3b-85dd-048a7a211bd8:
     command: |-
       cat hello.txt world.txt \
@@ -21,34 +27,17 @@ nodes:
     pos:
       x: 452.83733006574585
       y: 153.9033181688782
-    status: ran
+    status: idle
+    errcode: 0
+    stdout: ''
+    stderr: ''
   3955c2d4-4d4d-4f5b-8d95-133a2bedd081:
     command: echo world > world.txt
     pos:
       x: 292.68205359418744
       y: 244.14120049776454
-    status: ran
-  node-1797366347765-bdpid:
-    command: ls
-    pos:
-      x: 387.74929083590604
-      y: 5.446162818819687
-    status: ran
-  node-1797366356478-a4c0o:
-    command: |-
-      ls
-      sleep 5
-    pos:
-      x: 585.4169391639555
-      y: -25.473916249255097
-    status: ran
-  node-1797366435895-gd99f:
-    command: sleep 5
-    pos:
-      x: 472.2273640040389
-      y: -86.76193011633191
-    status: fail
-    errcode: -9
+    status: idle
+    errcode: 0
     stdout: ''
     stderr: ''
 edges:
@@ -67,10 +56,6 @@ edges:
   283c8d25-9a5f-4eaf-a793-200044920a44:
     source: 3955c2d4-4d4d-4f5b-8d95-133a2bedd081
     target: db544d08-ecf3-4c3b-85dd-048a7a211bd8
-    type: blocking
-  d4ae39b9-553a-44bf-bbed-1d58e570764c:
-    source: node-1797366347765-bdpid
-    target: node-1797366356478-a4c0o
     type: blocking
 groups:
   first_two:

@@ -1,0 +1,137 @@
+#!/usr/bin/env workforce
+name: test
+wrapper: bash -c "sleep 2; {}"
+nodes:
+  node-1797367637090-hjx4c:
+    command: pwd
+    pos:
+      x: 218.10215523651613
+      y: 119.86857584523848
+    status: ran
+  node-1797367658968-o2so7:
+    command: pwd
+    pos:
+      x: 442.1282024060687
+      y: 42.757584143147
+    status: ran
+  node-1797367723668-gwhyj:
+    command: ls
+    pos:
+      x: 169.36893348412343
+      y: 242.63380954748743
+    status: ran
+  node-1797367724476-vej1b:
+    command: ls
+    pos:
+      x: 368.2417683887238
+      y: 219.12428905125387
+    status: ran
+  node-1797367724864-yff15:
+    command: ls
+    pos:
+      x: 570.2256728309497
+      y: 217.78731743921307
+    status: ran
+  node-1797367725263-0p7pb:
+    command: ls
+    pos:
+      x: 697.7709989867582
+      y: 98.52415531949615
+    status: ran
+  node-1797367772465-sari4:
+    command: node-7
+    pos:
+      x: 38.83840460362609
+      y: -49.44729061962737
+    status: fail
+  node-1797367773018-e5quy:
+    command: node-8
+    pos:
+      x: 217.9337667714217
+      y: -62.00070385568781
+    status: idle
+  node-1797367773384-ilcx7:
+    command: node-9
+    pos:
+      x: 423.8097438428129
+      y: -63.674492287162536
+    status: idle
+  node-1797367773747-x89uh:
+    command: node-10
+    pos:
+      x: 735.9712863128492
+      y: -92.96578983797022
+    status: idle
+  node-1797367774524-f9ngb:
+    command: node-11
+    pos:
+      x: 525.0739439470339
+      y: -72.88032866027352
+    status: idle
+  node-1797367774868-wbivb:
+    command: node-12
+    pos:
+      x: 667.3459606223854
+      y: -45.262819540940555
+    status: idle
+  node-1797367775233-0tbvb:
+    command: node-13
+    pos:
+      x: 848.9520054373932
+      y: 1.6032565403517545
+    status: idle
+  node-1797367775649-bhv2f:
+    command: node-14
+    pos:
+      x: 976.1599262294724
+      y: 36.75281360132099
+    status: idle
+edges:
+  0a30e2eb-0118-4801-869c-bec8d5059954:
+    source: node-1797367637090-hjx4c
+    target: node-1797367658968-o2so7
+    type: blocking
+  1bf42496-7e93-45ec-b362-8e3d2b1eae42:
+    source: node-1797367723668-gwhyj
+    target: node-1797367724476-vej1b
+    type: blocking
+  c4aeadb3-c157-4cde-98cf-6ced64075ea2:
+    source: node-1797367724476-vej1b
+    target: node-1797367724864-yff15
+    type: blocking
+  ef01b290-62b7-4ac1-9d0d-fa46be55827f:
+    source: node-1797367724864-yff15
+    target: node-1797367725263-0p7pb
+    type: blocking
+  0277bad0-3460-4a2a-86b5-d843696f83c5:
+    source: node-1797367772465-sari4
+    target: node-1797367773018-e5quy
+    type: blocking
+  640e86cf-3e52-4f12-a456-787c2e3e6935:
+    source: node-1797367773018-e5quy
+    target: node-1797367773384-ilcx7
+    type: blocking
+  0b299fdb-9c2b-4d56-8688-bcf3f81c9f10:
+    source: node-1797367773384-ilcx7
+    target: node-1797367774524-f9ngb
+    type: blocking
+  b68a022e-8f09-4dbb-877d-a68b319830dd:
+    source: node-1797367773747-x89uh
+    target: node-1797367775233-0tbvb
+    type: blocking
+  e0d9e0e4-0623-419b-abe9-18f6b9b84d5f:
+    source: node-1797367774524-f9ngb
+    target: node-1797367774868-wbivb
+    type: blocking
+  0487d199-167c-4fa7-9881-10b84b30c8c0:
+    source: node-1797367774868-wbivb
+    target: node-1797367773747-x89uh
+    type: blocking
+  e2787d86-0162-4de3-984e-9f4f6675aaed:
+    source: node-1797367775233-0tbvb
+    target: node-1797367775649-bhv2f
+    type: blocking
+groups:
+  testgr:
+  - node-1797367637090-hjx4c
+  - node-1797367658968-o2so7

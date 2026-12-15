@@ -293,7 +293,7 @@ Space commands manage individual workspace contents and state.
 | `d` | Delete selected nodes. |
 | `w` | Edit the graph wrapper. |
 | `e` | Edit the selected node. |
-| `c` | Clear the selected nodes’ logs. |
+| `c` | Set selected nodes to `idle`, or all nodes when none are selected. |
 | `o` | Open `.wf` files referenced in the selected node’s command. |
 | Click a group | Select its nodes. Planned. |
 | Assign selected nodes to a group | Add them to a named group. Planned. |
