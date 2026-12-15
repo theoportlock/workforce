@@ -85,3 +85,4 @@ groups:
 
 --------------------
 Want to make it also so that the run command (everything after the .wf file) is interepreted as a variable in the wrapper environmental variable.
+interactive shell?

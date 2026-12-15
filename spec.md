@@ -76,13 +76,10 @@ o on a selected node does a regex for .wf files in the nodes command and opens t
 # run
 running from cli can look like
 
+DATA='results/species.tsv' \
+OUT='results/species_correlation.tsv' \
 species_correlation.wf \
-  -i results/species.tsv \
-  -o results/species_correlation
-
-or
-species_correlation.wf \
-  -i results/species.tsv
+  -o results/species_correlation_out.wf
 
 If a subset is defined, a subgraph is built from those nodes, and if no subset is given but specific nodes are selected (as specified as a selected argument which is loaded from the frontend also), the full graph run starts (changes status to 'run') from those selected nodes instead of from nodes with in-degree 0.
 If neither applies, start nodes default to those with in-degree 0 in the relevant graph.
