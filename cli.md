@@ -1,4 +1,4 @@
-# Workforce CLI plan
+# Workforce CLI
 
 Install `wf` as a second console entry point alongside `workforce`. Until it is
 installed, Bash users can put `alias wf='workforce'` in `~/.bashrc`.
