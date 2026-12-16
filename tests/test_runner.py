@@ -12,7 +12,7 @@ def test_selected_nodes_share_one_subprocess_and_get_independent_results(workflo
          "B": 'echo B >> executions; printf "B:%s" "$PARAM"',
          "C": 'printf "C:%s" "$PARAM"'},
         [("A", "B"), ("B", "C")],
-        wrappers={"old": "printf old:; bash -c {}", "new": "printf unused:; bash -c {}"},
+        wrappers={"old": "printf old:; (\n{}\n)", "new": "printf unused:; (\n{}\n)"},
         groups=[{"id": "all", "wrappers": ["old"]}, {"id": "changed", "nodes": [], "wrappers": ["new"]}],
     )
     first = graph.subscribe()
@@ -21,7 +21,7 @@ def test_selected_nodes_share_one_subprocess_and_get_independent_results(workflo
     assert graph.status("B") == "ready"
 
     assert graph.edit("edit-node-command", node_id="B", command='echo B >> executions; printf "edited:%s" "$PARAM"').status_code == 200
-    assert graph.client.put(graph.url + "/wrappers/new", json={"template": "printf new:; bash -c {}"}).status_code == 200
+    assert graph.client.put(graph.url + "/wrappers/new", json={"template": "printf new:; (\n{}\n)"}).status_code == 200
     assert graph.client.patch(graph.url + "/groups/all", json={"wrappers": []}).status_code == 200
     assert graph.client.patch(graph.url + "/groups/changed", json={"node_ids": ["B", "C"]}).status_code == 200
     second = graph.subscribe()
@@ -54,13 +54,13 @@ def test_disjoint_selections_do_not_enable_edge(workflow):
     assert list(output(first)) == ["A"]
 
 
-def test_default_wrapper_and_forwarded_values_survive_nested_shell(workflow):
+def test_raw_wrapper_preserves_forwarded_values_and_shell_syntax(workflow):
     command = r"""printf '%s' "$SIGNAL"
 printf "%s" "\$not_expanded" >&2"""
     graph = workflow({"A": command})
     runner = graph.subscribe()
     value = "a ' b\n\"c & d"
-    assert graph.run(runner, wrapper='export SIGNAL="$PARAM"; bash -c {}', environment={"PARAM": value}).status_code == 202
+    assert graph.run(runner, wrapper='export SIGNAL="$PARAM"; (\n{}\n)', environment={"PARAM": value}).status_code == 202
     assert runner.result()["ok"]
     assert output(runner)["A"]["stdout"] == value
     assert output(runner)["A"]["stderr"] == "$not_expanded"
@@ -248,8 +248,8 @@ def test_saved_layers_and_outer_pipefail_propagate_failure(workflow):
         {"A": r"""printf '%s\n' "a \"quote\" and $PARAM" 'single $dollar {braces}'
 exit 7"""},
         wrappers={
-            "inner": """printf 'inner\n'; bash -c {}""",
-            "outer": """printf 'outer\n'; bash -c {}""",
+            "inner": "printf 'inner\\n'; (\n{}\n)",
+            "outer": "printf 'outer\\n'; (\n{}\n)",
         },
         groups=[
             {"id": "specific", "nodes": ["A"], "wrappers": ["inner", "inner"]},
@@ -261,7 +261,7 @@ exit 7"""},
         runner,
         group="all",
         environment={"PARAM": "'quoted'"},
-        wrapper="set -o pipefail; bash -c {} 2>&1 | tail -n 4",
+        wrapper="set -o pipefail; (\n{}\n) 2>&1 | tail -n 4",
     ).status_code == 202
     assert not runner.result()["ok"]
     result = output(runner)["A"]
@@ -279,9 +279,72 @@ def test_invalid_run_wrapper_does_not_enroll_nodes(workflow):
 def test_forced_run_uses_saved_wrappers(workflow):
     graph = workflow(
         {"A": {"status": "ran", "command": "echo node"}},
-        wrappers={"shell": "printf forced:; bash -c {}"},
+        wrappers={"shell": "printf forced:; (\n{}\n)"},
         groups=[{"id": "all", "wrappers": ["shell"]}],
     )
     assert graph.edit("edit-status", element_type="node", element_id="A", value="run").status_code == 200
     wait_for(lambda: graph.status("A") == "ran")
     assert graph.ctx.snapshot().nodes["A"]["stdout"] == "forced:node\n"
+
+
+def test_repeated_placeholders_use_the_same_inner_command(workflow):
+    graph = workflow(
+        {"A": "printf '%s\\n' \"a 'quote'\""},
+        wrappers={"twice": "(\n{}\n); (\n{}\n)"},
+        groups=[{"id": "all", "wrappers": ["twice"]}],
+    )
+    runner = graph.subscribe()
+    assert graph.run(runner, wrapper="(\n{}\n); (\n{}\n)").status_code == 202
+    assert runner.result()["ok"]
+    assert output(runner)["A"]["stdout"] == "a 'quote'\n" * 4
+
+
+def test_log_keeps_rendered_timing_command_after_wrapper_changes(workflow, tmp_path):
+    from shlex import quote
+
+    command = gate("release") + "; printf 'done'"
+    wrappers = {"workdir": f"cd {quote(str(tmp_path))}; (\n{{}}\n)", "time": "time (\n{}\n)"}
+    graph = workflow(
+        {"A": command},
+        wrappers=wrappers,
+        groups=[{"id": "all", "wrappers": ["workdir", "time"]}],
+    )
+    expected = f"time (\ncd {quote(str(tmp_path))}; (\n{command}\n)\n)"
+    runner = graph.subscribe()
+    assert graph.run(runner).status_code == 202
+    wait_for(lambda: graph.status("A") == "running")
+
+    def read_log():
+        return graph.client.get(graph.url + "/get-node-log/A").json
+
+    active = read_log()
+    assert active["command"] == command
+    assert active["executed_command"] == expected
+    assert active["log"].startswith(f"COMMAND:\n{expected}\n\n")
+    assert graph.client.put(graph.url + "/wrappers/time", json={"template": "{}"}).status_code == 200
+    (tmp_path / "release").touch()
+    assert runner.result()["ok"]
+    saved = workfile.load(graph.path).nodes["A"]
+    assert saved["stdout"] == "done"
+    assert "real" in saved["stderr"]
+    assert saved["executed_command"] == expected
+    completed = read_log()
+    assert completed["executed_command"] == expected
+    assert completed["log"].startswith(f"COMMAND:\n{expected}\n\nSTDOUT:\ndone")
+    assert graph.edit("remove-node-logs", node_ids=["A"]).status_code == 200
+    assert "executed_command" not in read_log()
+
+
+def test_wrapper_uses_quotes_written_in_the_template(workflow):
+    graph = workflow(
+        {"A": 'printf "%s" "$TEXT"'},
+        wrappers={"shell": "bash -c '{}'"},
+        groups=[{"id": "all", "wrappers": ["shell"]}],
+    )
+    runner = graph.subscribe()
+    assert graph.run(runner, environment={"TEXT": "a value with spaces"}).status_code == 202
+    assert runner.result()["ok"]
+    assert output(runner)["A"]["stdout"] == "a value with spaces"
+    assert graph.client.get(graph.url + "/get-node-log/A").json["executed_command"] == (
+        "bash -c 'printf \"%s\" \"$TEXT\"'"
+    )

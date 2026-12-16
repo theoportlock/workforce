@@ -15,8 +15,8 @@ export function RightPanel({ node, nodeLog, isNodeLogLoading }: RightPanelProps)
       display: 'grid', gridTemplateRows: node ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: 10
     }}>
       {node && (
-        <section aria-label="Wrappers for next run" style={{ maxHeight: '28vh', overflow: 'auto' }}>
-          <h3>Wrappers for next run</h3>
+        <section aria-label="Wrappers" style={{ maxHeight: '28vh', overflow: 'auto' }}>
+          <h3>Wrappers</h3>
           {node.data.wrapperChain?.length ? (
             <ol>
               {node.data.wrapperChain.map((entry, index) => (

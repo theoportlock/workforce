@@ -55,14 +55,14 @@ function useConfigurationSave(saveEdit: SaveEdit) {
 export function WrapperEditor({ wrappers, saveEdit, close }: EditorProps) {
   const [editing, setEditing] = useState<string | null>(null);
   const [id, setId] = useState('');
-  const [template, setTemplate] = useState('bash -c {}');
+  const [template, setTemplate] = useState('{}');
   const { saving, error, setError, save } = useConfigurationSave(saveEdit);
   const existing = editing !== null && Object.prototype.hasOwnProperty.call(wrappers, editing);
 
   function select(wrapper: string | null) {
     setEditing(wrapper);
     setId(wrapper ?? '');
-    setTemplate(wrapper === null ? 'bash -c {}' : wrappers[wrapper]);
+    setTemplate(wrapper === null ? '{}' : wrappers[wrapper]);
     setError('');
   }
 
@@ -88,7 +88,7 @@ export function WrapperEditor({ wrappers, saveEdit, close }: EditorProps) {
             Shell template
             <textarea rows={8} value={template} onChange={(event) => setTemplate(event.target.value)} required />
           </label>
-          <small>Use one unquoted <code>{'{}'}</code> where Bash expects the command argument.</small>
+          <small>Each <code>{'{}'}</code> is replaced verbatim. Add shell quotes in the template where needed.</small>
           <div className="configuration-actions">
             {existing && <button type="button" onClick={() => void save('removeWrapper', { wrapper_id: editing }, () => select(null))}>Delete wrapper</button>}
             <button type="submit" disabled={!id.trim() || (editing !== null && !existing)}>Save wrapper</button>
@@ -131,7 +131,7 @@ export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGr
   const [assignments, setAssignments] = useState(initialGroup?.wrappers ?? []);
   const [wrapperToAdd, setWrapperToAdd] = useState('');
   const { saving, error, setError, save } = useConfigurationSave(saveEdit);
-  const isAll = id.trim() === 'all';
+  const isAll = id === 'all';
   const existing = groups.some((group) => group.id === editing);
 
   function select(group?: WorkflowGroup) {
@@ -163,14 +163,18 @@ export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGr
         </section>
         <form onSubmit={(event) => {
           event.preventDefault();
-          const groupId = editing ?? id.trim();
+          const groupId = editing ?? id;
           void save(editing === null ? 'addGroup' : 'updateGroup', {
             group_id: groupId,
             wrappers: assignments,
             ...(isAll ? {} : { node_ids: members.filter((member) => nodes.some((node) => node.id === member)) }),
           }, () => setEditing(groupId));
         }}>
-          <label>Group ID <input value={id} onChange={(event) => setId(event.target.value)} required readOnly={editing !== null} /></label>
+          <label>
+            Group ID
+            <input value={id} onChange={(event) => setId(event.target.value)} required
+              pattern={String.raw`\S+`} title="Use a group ID without whitespace." readOnly={editing !== null} />
+          </label>
           {isAll ? <small>The all group includes every node.</small> : (
             <label>
               Nodes

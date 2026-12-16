@@ -5,7 +5,7 @@ from workforce import workfile
 
 
 def test_yaml_roundtrip_preserves_commands_groups_and_results(tmp_path):
-    graph = nx.DiGraph(name="example", wrappers={"shell": "export X=1\nbash -c {}"}, groups=[
+    graph = nx.DiGraph(name="example", wrappers={"shell": "export X=1\nbash -c {}; bash -c {}"}, groups=[
         {"id": "all", "wrappers": ["shell"]},
         {"id": "both", "nodes": ["A", "B"], "wrappers": ["shell", "shell"]},
         {"id": "empty", "nodes": [], "wrappers": []},
@@ -66,10 +66,10 @@ def test_converter_rejects_a_legacy_wrapper(tmp_path):
 @pytest.mark.parametrize(("configuration", "message"), [
     ("wrapper: 'bash -c {}'", "wrappers and assign it through groups"),
     ("groups: {}", "ordered list"),
-    ("wrappers: {shell: echo}", "exactly one literal"),
-    ("wrappers: {shell: 'bash -c {} {}'}", "exactly one literal"),
+    ("wrappers: {shell: echo}", "at least one literal"),
     ("wrappers: {shell: 'bash -c {}', shell: 'bash -c {}'}", "Duplicate"),
     ("groups: [{id: all}, {id: all}]", "Duplicate group ID"),
+    ("groups: [{id: 'group with spaces', nodes: []}]", "Group ID must not contain whitespace"),
     ("groups: [{id: all, nodes: []}]", "must omit nodes"),
     ("groups: [{id: bad, nodes: [A, A]}]", "duplicate node IDs"),
     ("groups: [{id: bad, nodes: [missing]}]", "existing node IDs"),

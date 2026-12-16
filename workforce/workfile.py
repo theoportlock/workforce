@@ -13,7 +13,7 @@ import yaml
 SHEBANG = "#!/usr/bin/env workforce"
 NODE_STATES = {"idle", "ready", "run", "running", "ran", "fail"}
 EDGE_TYPES = {"blocking", "non-blocking"}
-RESULT_FIELDS = ("errcode", "stdout", "stderr", "log")
+RESULT_FIELDS = ("errcode", "stdout", "stderr", "log", "executed_command")
 
 
 class WorkfileError(ValueError):
@@ -59,6 +59,13 @@ def identifier(value, field="ID"):
     return value
 
 
+def group_identifier(value):
+    value = identifier(value, "Group ID")
+    if any(character.isspace() for character in value):
+        raise WorkfileError("Group ID must not contain whitespace")
+    return value
+
+
 def coordinates(x, y):
     try:
         result = float(x), float(y)
@@ -70,8 +77,8 @@ def coordinates(x, y):
 
 
 def wrapper_template(value, field="Wrapper template"):
-    if not isinstance(value, str) or "\0" in value or value.count("{}") != 1:
-        raise WorkfileError(f"{field} must be a string containing exactly one literal {{}} and no NUL")
+    if not isinstance(value, str) or "\0" in value or "{}" not in value:
+        raise WorkfileError(f"{field} must be a string containing at least one literal {{}} and no NUL")
     return value
 
 
@@ -86,7 +93,7 @@ def configuration(graph, wrappers, groups):
     seen = set()
     for value in groups:
         record = _mapping(value, "Group")
-        group_id = identifier(record.get("id"), "Group ID")
+        group_id = group_identifier(record.get("id"))
         if group_id in seen:
             raise WorkfileError(f"Duplicate group ID: {group_id}")
         seen.add(group_id)

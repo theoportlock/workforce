@@ -1,7 +1,6 @@
 """Workspace-local selection scheduling and subprocess execution."""
 
 import os
-import shlex
 import signal
 import subprocess
 import threading
@@ -32,15 +31,16 @@ class ExecutionSettings:
         command = graph.nodes[node].get("command", "")
         definitions = graph.graph.get("wrappers", {})
         for layer in wrapper_chain(graph, node):
-            command = definitions[layer["wrapper_id"]].replace("{}", shlex.quote(command))
+            command = definitions[layer["wrapper_id"]].replace("{}", command)
         if self.outer_wrapper is not None:
-            command = self.outer_wrapper.replace("{}", shlex.quote(command))
+            command = self.outer_wrapper.replace("{}", command)
         return command
 
 
 @dataclass(eq=False)
 class Subprocess:
     node: str
+    command: str
     process: subprocess.Popen | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     cancelled: bool = False
@@ -216,24 +216,23 @@ class Scheduler:
         for edge in self.graph.in_edges(node):
             if edge in enabled:
                 self.ready_edges.discard(enabled[edge]["id"])
-        task = Subprocess(node)
+        settings = self.settings[node]
+        task = Subprocess(node, settings.command(self.graph, node))
         self.current[node] = task
         self.processes.add(task)
         self._status(node, "run")
-        settings = self.settings[node]
-        command = settings.command(self.graph, node)
-        worker = threading.Thread(target=self._execute, args=(task, command, settings), daemon=True)
+        worker = threading.Thread(target=self._execute, args=(task, settings), daemon=True)
         try:
             worker.start()
         except RuntimeError as error:
             self.ctx.post(lambda message=str(error): self.complete(task, 1, "", message))
 
-    def _execute(self, task, command, settings):
+    def _execute(self, task, settings):
         try:
             with task.lock:
                 if not task.cancelled:
                     task.process = subprocess.Popen(
-                        ["bash", "-c", command], stdin=subprocess.DEVNULL,
+                        ["bash", "-c", task.command], stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                         encoding="utf-8", errors="replace", env={**os.environ, **settings.environment},
                         cwd=settings.directory,
@@ -267,7 +266,7 @@ class Scheduler:
             code = -9
         attrs = self.graph.nodes[node]
         attrs.pop("log", None)
-        attrs.update(errcode=code, stdout=stdout, stderr=stderr)
+        attrs.update(errcode=code, stdout=stdout, stderr=stderr, executed_command=task.command)
         self._status(node, "ran" if code == 0 else "fail")
         self.ctx.events.emit(Event("NODE_OUTPUT", {
             "node_id": node, "errcode": code, "stdout": stdout, "stderr": stderr,

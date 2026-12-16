@@ -76,7 +76,7 @@ def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow
     client_directory.mkdir()
     graph = workflow(
         {"A": 'printf "%s\\n" "$PWD" "$INPUT" "$WORK" "$OUTPUT"'},
-        wrappers={"shell": "bash -c {}"},
+        wrappers={"shell": "(\n{}\n)"},
         groups=[{"id": "all", "wrappers": ["shell"]}],
     )
     source = project / "analysis.wf"
@@ -112,6 +112,6 @@ def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow
     assert saved.nodes["A"]["stdout"].splitlines() == [
         str(project), "results/a 'b'.tsv", "results/work", str(saved_path),
     ]
-    assert saved.graph["wrappers"] == {"shell": "bash -c {}"}
+    assert saved.graph["wrappers"] == {"shell": "(\n{}\n)"}
     assert saved.graph["groups"] == [{"id": "all", "wrappers": ["shell"]}]
     assert source.read_bytes() == graph.path.read_bytes()

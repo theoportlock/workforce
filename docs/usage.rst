@@ -90,7 +90,7 @@ Use ``-o`` to save its results in a separate YAML workfile.
 .. code-block:: bash
 
    ./Workfile.wf --DATA inputs.tsv -o results.wf
-   workforce ./Workfile.wf --wrapper 'cd /work && bash -c {}'
+   workforce ./Workfile.wf --wrapper $'cd /work && (\n{}\n)'
 
 YAML workfiles can be reviewed and edited as text. Use ``workforce convert
 legacy.graphml Workfile.wf`` to migrate an existing GraphML file. The converter

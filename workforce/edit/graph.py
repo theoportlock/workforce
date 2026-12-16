@@ -214,7 +214,7 @@ def remove_wrapper_from_graph(graph, wrapper_id):
 
 
 def add_group_to_graph(graph, fields, group_id=None):
-    group_id = str(uuid.uuid4()) if group_id is None else workfile.identifier(group_id, "Group ID")
+    group_id = str(uuid.uuid4()) if group_id is None else workfile.group_identifier(group_id)
     groups = graph.graph.get("groups", [])
     if any(group["id"] == group_id for group in groups):
         return {"error": f"Duplicate group ID: {group_id}", "code": 409}

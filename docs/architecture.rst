@@ -46,7 +46,8 @@ output through scoped Socket.IO subscriptions.
 
 At dispatch, the worker resolves the current saved node command and the ordered
 wrapper assignments of its groups. Bash executes the resulting command. Each
-wrapper receives the shell-quoted inner command through its literal ``{}``
-placeholder. On first enrollment the worker records the request environment,
+wrapper receives the inner command verbatim at each literal ``{}`` placeholder.
+The wrapper template supplies any shell quotes.
+The node log shows the rendered shell text and saves it alongside the result. On first enrollment the worker records the request environment,
 working directory, and any transient outer wrapper. A nested workfile uses
 the server endpoint supplied through ``WORKFORCE_URL``.

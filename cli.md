@@ -72,7 +72,9 @@ wf ./WORKFILE.wf [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION] [-o FILE]
 - Linked runs use the registered workspace. `wf ./WORKFILE.wf` and executable
   workfiles start in a fresh detached workspace. `-o FILE` saves a separate
   results workfile for a detached run. `--wrapper` adds an outermost shell
-  template with one literal `{}` in an unquoted argument position.
+  template with one or more literal `{}` placeholders. Each receives the same
+  inner command verbatim. Put any shell quotes the template needs around the
+  placeholder, as in `bash -c '{}'` for a command without single quotes.
 - Pass workflow parameters with `--NAME VALUE` or `--NAME=VALUE`. Names match
   `[A-Z][A-Z0-9_]*` and explicit values override exported variables of the same
   name. The server exposes the values to wrapper templates and node commands.
@@ -144,7 +146,7 @@ wf wrapper edit ID TEMPLATE [--space WORKSPACE]
 wf wrapper rm ID [--space WORKSPACE]
 ```
 
-`group add` prints the group ID. The group includes the selected nodes and the
+`group add` prints the group ID. Group IDs cannot contain whitespace. The group includes the selected nodes and the
 edges between them. Omitting node IDs creates an empty group. To create a
 dynamic selection for every current node, use `wf group add --id all`.
 `group rm` removes the group definition and keeps its nodes and edges.

@@ -10,11 +10,23 @@ Adopt the new workfile schema directly. Update bundled workfiles, fixtures, and 
 
 ```yaml
 wrappers:
-  container: apptainer exec biobakery.sif bash -c {}
-  slurm: srun --cpus-per-task=16 bash -c {}
-  tail: "set -o pipefail; bash -c {} 2>&1 | tail -n 20"
-  workdir: cd ~/work && bash -c {}
-
+  container: |-
+    apptainer exec biobakery.sif bash -s <<'CONTAINER_COMMAND'
+    {}
+    CONTAINER_COMMAND
+  slurm: |-
+    srun --cpus-per-task=16 bash -s <<'SLURM_COMMAND'
+    {}
+    SLURM_COMMAND
+  tail: |-
+    set -o pipefail
+    (
+    {}
+    ) 2>&1 | tail -n 20
+  workdir: |-
+    cd ~/work && (
+    {}
+    )
 groups:
   - id: preprocessing
     nodes: [kneaddata, metaphlan]
@@ -27,9 +39,9 @@ groups:
 ```
 
 - Store definitions as a mapping from wrapper ID to template string. Store groups as an ordered list of records. Either top-level field may be omitted and defaults to an empty collection.
-- An ordinary group requires a `nodes` list and may be empty. A group may omit `wrappers` to serve as a named node selection. Omitting node IDs when creating an ordinary group through the CLI or API creates an empty group. The reserved `all` group omits `nodes` and includes every current node, including nodes added later. It follows the same ordering rules as any group and can be selected only when explicitly defined.
+- Group IDs cannot contain whitespace. An ordinary group requires a `nodes` list and may be empty. A group may omit `wrappers` to serve as a named node selection. Omitting node IDs when creating an ordinary group through the CLI or API creates an empty group. The reserved `all` group omits `nodes` and includes every current node, including nodes added later. It follows the same ordering rules as any group and can be selected only when explicitly defined.
 - Apply matching groups and each group's wrappers in their listed order, from innermost to outermost. Every occurrence applies, even if two matching groups reference the same wrapper. In the example, the chain for `metaphlan` is `container → slurm → tail → workdir`.
-- Each template requires exactly one literal `{}`. Write it unquoted in a position that accepts one shell argument, as in `bash -c {}`. For each layer, replace the literal token with `shlex.quote` of the command accumulated so far, starting with the raw node command. Leave all other braces literal. Evaluate the outer command with Bash so outermost templates can use Bash features such as `pipefail`. Use the existing Bash execution behavior for a node with an empty chain.
+- Each template requires at least one literal `{}`. For each layer, replace every occurrence with the accumulated command verbatim, starting with the raw node command. Leave all other braces literal. The template supplies any shell quotes. Evaluate the outer command with Bash so outermost templates can use Bash features such as `pipefail`. Use the existing Bash execution behavior for a node with an empty chain.
 - Retain the existing per-run `--wrapper TEMPLATE` option as a transient outermost layer for linked and detached runs. Apply the same `{}` contract and validate it before enrollment. The workfile and the saved-chain readout contain only configured group assignments.
 - All CLI run forms accept uppercase parameters such as `--INPUT results/test.tsv` and `--WORK=results/work`. They override matching exported values in the run request’s environment. With remote endpoints, relative workfile paths and `-o` are resolved from the server’s working directory. Loopback connections use the caller’s working directory for those paths.
 
@@ -39,7 +51,7 @@ groups:
 2. **Group membership and scheduling.** Centralize the group membership lookup and use it for both named run selection and wrapper resolution. Route node deletion through the same group cleanup for local edits and workspace mutations. Remove deleted node IDs from ordinary groups, keeping the group and its assignments. Use a shared server resolver to produce ordered `{group_id, wrapper_id}` entries and render their templates. Keep the first enrollment's environment, directory, and transient wrapper for overlapping requests. At dispatch, render the latest saved node command and chain for linked, detached, and forced runs. Clear the captured request settings through the existing scheduler cleanup.
 3. **Workspace API and clients.** Expose `graph.wrappers` and ordered `graph.groups` in full graph responses and updates. Include a derived `wrapper_chain` on each node in those responses using the same resolver that dispatch uses. Keep position-only updates independent of the chain. Replace the singular edit endpoint with `POST /wrappers` to create a definition, `PUT /wrappers/{id}` to update its template, and `DELETE /wrappers/{id}` to delete it. Read definitions from the graph response. Keep IDs fixed after creation and return a conflict if a group still references a definition being deleted. Extend `POST /groups` to accept an ordered `wrappers` list alongside `group_id` and `node_ids`. Add `PATCH /groups/{id}` for membership and wrapper edits and `PUT /group-order` with `{group_ids: [...]}` to reorder the full list. Reject stale reorders whose IDs differ from the current set. Keep group listing and deletion, with listings in execution order and with resolved members for `all`. These paths are relative to the existing workspace URL.
 4. **Persistence and CLI.** Run each edit through the existing serialized workspace mutation path. Validate before replacing graph configuration, publish the updated graph, and use the existing linked-workfile persistence and link status. Copy or replace nested configuration during mutations so an invalid edit cannot leak into the current graph. Update the OpenAPI and desktop bridge for the new operations. Change the CLI to `wrapper ls`, `wrapper add ID TEMPLATE`, `wrapper edit ID TEMPLATE`, and `wrapper rm ID`. Keep CLI group listing, adding, removing, and run selection available. Support wrapper assignment and group reordering through the browser and workfile in this version.
-5. **Browser editor.** Replace the singular wrapper modal with a **Wrappers** editor containing a list and multiline template input. Reuse the canvas group picker and add a **Groups** editor with node selection, ordered wrapper assignment, and up/down buttons for both ordering levels. Save group order immediately. Save membership and assignment order with the group form. Allow overlap, show group order as inner to outer, and hide membership controls for `all`. Use the current canvas selection when starting a new ordinary group. Show save failures beside the editor and refresh saved data through the existing graph update flow. Show the server-provided chain with group names in the node inspector under **Wrappers for next run**. Rebuild and package the frontend using `build-frontend.sh`.
+5. **Browser editor.** Replace the singular wrapper modal with a **Wrappers** editor containing a list and multiline template input. Reuse the canvas group picker and add a **Groups** editor with node selection, ordered wrapper assignment, and up/down buttons for both ordering levels. Save group order immediately. Save membership and assignment order with the group form. Allow overlap, show group order as inner to outer, and hide membership controls for `all`. Use the current canvas selection when starting a new ordinary group. Show save failures beside the editor and refresh saved data through the existing graph update flow. Show the server-provided chain with group names in the node inspector under **Wrappers**. Rebuild and package the frontend using `build-frontend.sh`.
 
 ## Acceptance checks
 

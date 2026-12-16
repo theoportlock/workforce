@@ -1,5 +1,6 @@
 import networkx as nx
 
+from conftest import wait_for
 from workforce import edit, workfile
 
 
@@ -61,6 +62,9 @@ def test_node_add_after_and_remove_group_membership(workflow):
 def test_wrapper_and_group_edits_are_atomic_and_published(workflow):
     graph = workflow({"A": "true", "B": "true"})
     observer = graph.subscribe(kind="web")
+    invalid = graph.edit("groups", group_id="two words")
+    assert invalid.status_code == 400
+    assert invalid.json["error"] == "Group ID must not contain whitespace"
     assert graph.edit("wrappers", wrapper_id="shell", template="bash -c {}").status_code == 200
     assert graph.edit("groups", group_id="first", node_ids=["A"], wrappers=["shell", "shell"]).status_code == 200
     assert graph.edit("groups", group_id="all", wrappers=["shell"]).status_code == 200
@@ -69,7 +73,7 @@ def test_wrapper_and_group_edits_are_atomic_and_published(workflow):
     assert next(node["wrapper_chain"] for node in state["nodes"] if node["id"] == "A") == [
         {"group_id": group_id, "wrapper_id": "shell"} for group_id in ["all", "first", "first"]
     ]
-    assert observer.received("graph_update")[-1]["graph"] == state["graph"]
+    wait_for(lambda: any(update["graph"] == state["graph"] for update in observer.received("graph_update")))
     assert graph.client.delete(graph.url + "/wrappers/shell").status_code == 409
     assert graph.client.patch(graph.url + "/groups/first", json={"node_ids": ["B"], "wrappers": ["missing"]}).status_code == 400
     assert graph.client.put(graph.url + "/group-order", json={"group_ids": ["all", "stale"]}).status_code == 409

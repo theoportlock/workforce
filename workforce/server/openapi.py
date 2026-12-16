@@ -14,7 +14,8 @@ EDGE_TYPE = {"enum": ["blocking", "non-blocking"]}
 SELECTION = {"nodes": NODE_IDS, "group": STRING}
 RUN = {
     **SELECTION, "until": {"oneOf": [STRING, NODE_IDS]}, "from": NODE_IDS,
-    "wrapper": STRING, "socketio_sid": STRING,
+    "wrapper": {**STRING, "description": "Outer shell template with verbatim {} substitution."},
+    "socketio_sid": STRING,
     "environment": {"type": "object", "additionalProperties": STRING},
 }
 WORKSPACE = {"$ref": "#/components/schemas/Workspace"}
@@ -314,4 +315,13 @@ paths["/workspace/{workspace}/groups"]["get"]["responses"]["200"] = response("Gr
     "type": "object", "properties": {"groups": {"type": "array", "items": {
         **GROUP, "properties": {**GROUP["properties"], "edges": NODE_IDS},
     }}},
+})
+
+paths["/workspace/{workspace}/get-node-log/{node_id}"]["get"]["responses"]["200"] = response("Node log", {
+    "type": "object", "properties": {
+        "node_id": STRING,
+        "command": {**STRING, "description": "Saved node command."},
+        "executed_command": {**STRING, "description": "Shell text after all wrapper substitutions, when available."},
+        "log": STRING,
+    },
 })

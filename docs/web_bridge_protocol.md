@@ -92,7 +92,7 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `updateWrapper` → `PUT /workspace/<id>/wrappers/<wrapper_id>`
 - `removeWrapper` → `DELETE /workspace/<id>/wrappers/<wrapper_id>`
 - `runWorkflow` → `POST /workspace/<id>/run`
-- `getNodeLog` → `GET /workspace/<id>/get-node-log/<node_id>`
+- `getNodeLog` → `GET /workspace/<id>/get-node-log/<node_id>`. The formatted log uses the rendered shell text in `executed_command` when available.
 - `saveWorkflowAs` → `POST /workspace/<id>/save-as`
 - `saveWorkflowAsDialog` → returns `BridgeProtocolError` in web mode (`"unsupported in web mode; client must provide new_path"`)
 - `openWorkflow` → `POST /workspace/register`

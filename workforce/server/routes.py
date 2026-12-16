@@ -240,16 +240,25 @@ def register_routes(app):
         pid = task.process.pid if task and task.process else None
         result = {key: attrs[key] for key in workfile.RESULT_FIELDS if key in attrs}
         command = attrs.get("command", "")
+        if task is not None:
+            result["executed_command"] = task.command
+        displayed_command = result.get("executed_command", command)
+        command_heading = "COMMAND" if "executed_command" in result else "SAVED COMMAND"
+        displayed_result = result if task is None else {}
         log_text = (
-            f"COMMAND:\n{command}\n\nSTDOUT:\n{attrs.get('stdout', '')}"
-            f"\n\nSTDERR:\n{attrs.get('stderr', '')}\n\nPID:\n{pid or ''}"
-            f"\n\nExit code:\n{attrs.get('errcode', '')}"
+            f"{command_heading}:\n{displayed_command}\n\nSTDOUT:\n{displayed_result.get('stdout', '')}"
+            f"\n\nSTDERR:\n{displayed_result.get('stderr', '')}\n\nPID:\n{pid or ''}"
+            f"\n\nExit code:\n{displayed_result.get('errcode', '')}"
         )
+        if "executed_command" in result:
+            result["log"] = log_text
+        else:
+            result.setdefault("log", log_text)
         incident = list(graph.in_edges(node_id, data=True))
         incident.extend(edge for edge in graph.out_edges(node_id, data=True) if edge[1] != node_id)
         return {
             "node_id": node_id, "command": command, "status": attrs["status"], "pid": pid,
-            **result, "log": result.get("log", log_text),
+            **result,
             "edges": [
                 {"source": source, "target": target, **edge,
                  "ready": edge["id"] in ctx.scheduler.ready_edges}
