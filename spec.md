@@ -113,14 +113,14 @@ On first enrollment, the worker records the request environment, working directo
 
 **Direct execution.** `./workfile.wf` and `workforce <workfile-path>` load the workflow definition into a temporary detached workspace with fresh execution state. They leave the source workfile untouched. Use `workforce open <workfile>` to edit the linked workflow in the browser and run it there.
 
-**Output workfile.** A direct invocation can specify `-o <path>`. The CLI converts `-o` to an output-path field in the request alongside the parameter environment, and the server exposes the path to the wrapper chain as `OUTPUT`. The server resolves symlinks when checking that the destination differs from the source, both at admission and before writing. On completion, it atomically writes the graph and the latest status, exit code, stdout, and stderr per node to the destination as YAML, with the Workforce shebang and executable permission. A failed run can still produce this snapshot. The server reports a write failure as an unsuccessful result for the caller. Without `-o`, the detached workspace holds its state in memory until cleanup.
+**Output workfile.** A workspace run or direct invocation can specify `-o <path>`. The CLI converts `-o` to an output-path field in the request alongside the parameter environment, and the server exposes the path to the wrapper chain as `OUTPUT`. The server resolves symlinks when checking that the destination differs from the linked or source workfile, both at admission and before writing. On completion, it atomically writes the graph and the latest status, exit code, stdout, and stderr per node to the destination as YAML, with the Workforce shebang and executable permission. A failed run can still produce this snapshot. The server reports a write failure as an unsuccessful result for the caller. Without `-o`, the detached workspace holds its state in memory until cleanup.
 
 ```sh
 DATA=results/species.tsv OUT=results/species_correlation.tsv \
   ./species_correlation.wf -o results/species_correlation_out.wf
 ```
 
-Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. For a loopback connection, relative workfile and output paths are based on the CLI invocation directory. For a non-loopback connection, they are based on the server working directory and refer to its filesystem. Workflow parameter values are passed as supplied. Relative paths used by node commands follow the node’s working directory. PIDs and active scheduling state are never restored from workfile output.
+Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. Output paths always refer to the server filesystem, with relative paths resolved from the server's working directory. Relative input workfile paths are based on the CLI invocation directory for a loopback connection and on the server's working directory for other connections. Workflow parameter values are passed as supplied. Relative paths used by node commands follow the node’s working directory. PIDs and active scheduling state are never restored from workfile output.
 
 ## 4. Execution lifecycle and client results
 
@@ -265,7 +265,7 @@ Space commands manage individual workspace contents and state.
 | `--from n1 n2` | Select the listed nodes and their descendants. |
 | `--wrapper '<template>'` | Apply an outer wrapper template to the new execution. |
 | `--NAME VALUE` or `--NAME=VALUE` | Set an uppercase workflow parameter for the run. |
-| `-o <path>` | Write the executable output workfile for a direct invocation. |
+| `-o <path>` | Write a separate executable workfile with the run results. |
 | `wf space stop [--space WORKSPACE] [--nodes n1 n2 \| --group g1]` | Cancel queued work and stop running nodes in scope. With no filter, target the whole workspace. `--node` is an alias for `--nodes`. |
 
 Choose `--nodes`, `--group`, or the run boundaries. `--from` and `--until` can be used together as described in Section 5.2.

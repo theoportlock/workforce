@@ -9,7 +9,7 @@ from pathlib import Path
 import networkx as nx
 
 from conftest import available_port
-from workforce import utils, workfile
+from workforce import workfile
 from workforce.server import start_server
 
 
@@ -24,20 +24,26 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     pythonpath = os.pathsep.join(filter(None, (str(repository), os.environ.get("PYTHONPATH"))))
     monkeypatch.setenv("PYTHONPATH", pythonpath)
     monkeypatch.setenv("WORKFORCE_RUNTIME_DIR", str(tmp_path / "runtime"))
-    monkeypatch.delenv("INPUT", raising=False)
+    monkeypatch.delenv("TEXT", raising=False)
     monkeypatch.setenv("server_only_probe", "server environment")
     port = available_port()
     endpoint = f"http://127.0.0.1:{port}"
+    server_directory = tmp_path / "server"
+    client_directory = tmp_path / "client"
+    project_directory = tmp_path / "project"
+    for path in (server_directory, client_directory, project_directory):
+        path.mkdir()
+    monkeypatch.chdir(server_directory)
     start_server(port=port)
     monkeypatch.setenv("server_only_probe", "client environment")
     monkeypatch.setenv("WORKFORCE_URL", endpoint)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(client_directory)
 
-    child = tmp_path / "child.wf"
+    child = project_directory / "child.wf"
     graph = nx.DiGraph()
-    graph.add_node("inside", command='printf "%s\\n" "$server_only_probe"; if [ -n "$INPUT" ]; then printf "%s\\n" "$INPUT"; fi')
+    graph.add_node("inside", command='printf "%s\\n" "$server_only_probe"; if [ -n "$TEXT" ]; then printf "%s\\n" "$TEXT"; fi')
     workfile.save(graph, child)
-    parent = tmp_path / "parent.wf"
+    parent = project_directory / "parent.wf"
     graph = nx.DiGraph()
     graph.add_node("outside", command='./child.wf; status=$?; printf "%s\\n" "$OUTPUT"; exit "$status"')
     workfile.save(graph, parent)
@@ -47,19 +53,34 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         return subprocess.run(args, capture_output=True, text=True, timeout=10)
 
     try:
-        linked = utils.register_workspace(endpoint, str(child))
-        result = invoke("workforce", "space", "run", linked["url"], "--INPUT", "a linked argument")
+        result = invoke("workforce", "server", "load", str(child), "--name", "example")
         assert result.returncode == 0, result.stderr
-        assert result.stdout == "[inside]\nserver environment\na linked argument\n"
+        result = invoke("workforce", "space", "run", "example", "--TEXT", "works fine", "-o", "here.wf")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "[inside]\nserver environment\nworks fine\n"
+        linked_snapshot = server_directory / "here.wf"
+        assert os.access(linked_snapshot, os.X_OK)
+        saved_node = workfile.load(linked_snapshot).nodes["inside"]
+        assert saved_node["stdout"] == "server environment\nworks fine\n"
+        assert saved_node["status"] == "ran"
         assert workfile.load(child).nodes["inside"]["status"] == "ran"
 
-        result = invoke("./parent.wf", "-o", "snapshot.wf")
+        absolute_snapshot = tmp_path / "absolute.wf"
+        result = invoke("workforce", "run", "example", "--output", str(absolute_snapshot))
+        assert result.returncode == 0, result.stderr
+        assert workfile.load(absolute_snapshot).nodes["inside"] == saved_node
+
+        result = invoke("workforce", "run", "example", "--output", "../project/child.wf")
+        assert result.returncode == 1
+        assert "Output workfile must differ from the source" in result.stderr
+
+        result = invoke("../project/parent.wf", "-o", "snapshot.wf")
         assert result.returncode == 0, result.stderr
         assert "server environment" in result.stdout
-        assert str(tmp_path / "snapshot.wf") in result.stdout
         assert parent.read_bytes() == before
-        snapshot = tmp_path / "snapshot.wf"
+        snapshot = server_directory / "snapshot.wf"
         assert os.access(snapshot, os.X_OK)
+        assert str(snapshot) in result.stdout
         assert workfile.load(snapshot).nodes["outside"]["errcode"] == 0
     finally:
         invoke("workforce", "server", "down")

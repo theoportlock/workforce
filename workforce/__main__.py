@@ -241,8 +241,6 @@ def _run(args):
     target = _target(args)
     client = WorkspaceClient(args.server_url, target)
     direct = args.operation == "bare" and client.exact_id is None and _path_like(target)
-    if args.output is not None and not direct:
-        raise UsageError("-o requires direct execution of a workfile")
     name = getattr(args, "name", None)
     if name is not None and not direct:
         raise UsageError("--name requires direct execution of a workfile")
@@ -261,12 +259,12 @@ def _run(args):
         name.removeprefix("environment_"): value
         for name, value in vars(args).items() if name.startswith("environment_")
     })
+    if args.output is not None:
+        payload["output"] = args.output
     if direct:
         payload["source"] = client.run_path(target)
         if name is not None:
             payload["name"] = name
-        if args.output is not None:
-            payload["output"] = client.run_path(args.output)
         return Runner(client).start(payload)
     workspace = client.resolve(load=args.operation != "bare", run_paths=True)
     return Runner(client, workspace).start(payload)
@@ -591,11 +589,12 @@ def _run_arguments(parser, *, direct=False, environment_names=()):
         _workspace_arguments(parser)
     _selection_arguments(parser)
     parser.add_argument("--wrapper", metavar="TEMPLATE")
+    parser.add_argument(
+        "-o", "--output", metavar="WORKFILE",
+        help="save a results workfile on the server (relative to the server's working directory)",
+    )
     if direct:
-        parser.add_argument("-o", "--output", metavar="WORKFILE")
         parser.add_argument("--name", metavar="ID", help="set the workspace ID for this run")
-    else:
-        parser.set_defaults(output=None)
 
 
 def _parser(environment_names=()):

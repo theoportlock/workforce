@@ -17,6 +17,10 @@ RUN = {
     "wrapper": {**STRING, "description": "Outer shell template with verbatim {} substitution."},
     "socketio_sid": STRING,
     "environment": {"type": "object", "additionalProperties": STRING},
+    "output": {
+        **STRING,
+        "description": "Separate results workfile path relative to the server's working directory. Absolute paths also refer to the server filesystem.",
+    },
 }
 WORKSPACE = {"$ref": "#/components/schemas/Workspace"}
 INFO_FIELDS = {"name": {"type": ["string", "null"]}, "help": STRING}
@@ -169,7 +173,7 @@ WORKSPACE_API = {
                 "requestBody": body(RUN),
                 "responses": {
                     "202": response("Selection accepted"),
-                    "400": response("Invalid selection, settings, or subscription", ERROR),
+                    "400": response("Invalid selection, settings, output path, or subscription", ERROR),
                     "404": response("Workspace not found", ERROR),
                     "409": response("This subscriber already awaits a result", ERROR),
                 },
@@ -182,7 +186,7 @@ WORKSPACE_API = {
                     "Source and output paths refer to the server filesystem. "
                     "Use the supplied name, the YAML name, or a temporary ID."
                 ),
-                "requestBody": body({**RUN, "source": STRING, "output": STRING, "name": STRING},
+                "requestBody": body({**RUN, "source": STRING, "name": STRING},
                                     ("source", "socketio_sid")),
                 "responses": {
                     "202": response("Detached selection accepted"),

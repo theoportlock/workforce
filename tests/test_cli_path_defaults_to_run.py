@@ -24,7 +24,7 @@ def test_bare_workfile_submits_detached_source_and_output(tmp_path, monkeypatch)
     payload = calls[0]
     assert payload["name"] == "direct"
     assert payload["source"] == str(tmp_path / "workflow.wf")
-    assert payload["output"] == str(tmp_path / "out.wf")
+    assert payload["output"] == "out.wf"
     assert payload["from"] == ["A", "B"]
     assert payload["until"] == ["C", "D"]
     assert payload["environment"]["PARAM"] == "a ' \nb"

@@ -573,16 +573,19 @@ def register_routes(app):
     def run_pipeline(workspace_id):
         ctx = _workspace()
         data = _json_object()
+        output = data.get("output")
         endpoint = _subprocess_endpoint()
 
         def admit():
             sid = data.get("socketio_sid")
             if sid is not None and (not _live_subscription(ctx, sid) or sid not in ctx.subscribers):
                 raise workspaces.WorkspaceError("Join the workspace before running it", 400)
-            if data.get("output") is not None:
-                raise workspaces.WorkspaceError("Output workfiles require direct execution", 400)
             graph = ctx.cached_graph
-            ctx.scheduler.admit(select_nodes(graph, data), _settings(ctx, data, endpoint), sid=sid)
+            nodes = select_nodes(graph, data)
+            source = ctx.workfile_path or ctx.source_path
+            destination = workspaces.output_path(source, output) if output is not None else None
+            settings = _settings(ctx, data, endpoint, destination)
+            ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
 
         workspaces.submit(ctx, admit)
         return jsonify({"status": "accepted"}), 202

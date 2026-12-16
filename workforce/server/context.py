@@ -146,7 +146,7 @@ class ServerContext:
         result = {"ok": not selection.failed, "failed": selection.failed, "output_count": selection.output_count}
         if selection.output is not None:
             try:
-                path = output_path(self.source_path, selection.output)
+                path = output_path(self.workfile_path or self.source_path, selection.output)
                 workfile.save(self.cached_graph, path, executable=True)
                 result["output"] = path
             except (OSError, WorkspaceError) as error:

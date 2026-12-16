@@ -74,6 +74,7 @@ Running and editing workflows
 .. code-block:: bash
 
    wf space run --space ./Workfile.wf
+   wf space run analysis --DATA inputs.tsv -o results.wf
    wf run --space analysis --nodes node1 node2
    wf analysis
 
@@ -84,8 +85,11 @@ intersection. Use ``space stop --space analysis --group quality`` to cancel
 queued work and stop running nodes in a group. The CLI prints node output and
 exits with the result of its selection.
 
-Run an executable workfile directly to start with fresh execution state.
-Use ``-o`` to save its results in a separate YAML workfile.
+Use ``-o`` to save a run's results in a separate YAML workfile on the server.
+Relative output paths resolve from the server's working directory, including
+with a loopback connection. Workspace runs also persist state to their linked
+workfile as usual. Run an executable workfile directly to start with fresh
+execution state.
 
 .. code-block:: bash
 

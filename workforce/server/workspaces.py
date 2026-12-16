@@ -99,7 +99,8 @@ def _load(path):
 def output_path(source, destination):
     resolved = canonical_path(destination)
     if resolved == source or (
-        os.path.exists(source) and os.path.exists(resolved) and os.path.samefile(source, resolved)
+        source is not None and os.path.exists(source) and os.path.exists(resolved)
+        and os.path.samefile(source, resolved)
     ):
         raise WorkspaceError("Output workfile must differ from the source", 400)
     return resolved
