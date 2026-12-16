@@ -14,6 +14,42 @@ body {
   height: 100%;
 }
 
+.workflow-node {
+  position: relative;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 150px;
+  min-height: 48px;
+  padding: 14px 20px;
+  border: 1px solid #64748b;
+  border-radius: 6px;
+  box-shadow: 0 2px 4px rgb(0 0 0 / 20%);
+  color: #111827;
+  font: 500 13px/18px system-ui, sans-serif;
+  text-align: left;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.react-flow__node.selected .workflow-node {
+  border-color: #1e40af;
+  box-shadow: inset 0 0 0 1px #1e40af, 0 2px 4px rgb(0 0 0 / 20%);
+}
+
+.workflow-node__label {
+  white-space: pre;
+  cursor: text;
+}
+
+/* Give an empty label or a trailing newline a full line of height. */
+.workflow-node__label::after {
+  content: '\200b';
+}
+
+.workflow-node__editor {
+  position: relative;
+}
+
 .workflow-node__target-handle {
   opacity: 0;
   height: 0;
@@ -29,12 +65,25 @@ body {
 }
 
 .workflow-node__measure {
-  position: absolute;
   visibility: hidden;
-  pointer-events: none;
+}
+
+.workflow-node__input {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  resize: none;
+  overflow: hidden;
   white-space: pre;
-  left: -9999px;
-  top: -9999px;
 }
 
 .configuration-editor {

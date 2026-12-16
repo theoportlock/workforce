@@ -27,10 +27,10 @@ nodes:
     pos:
       x: 295.14823813849017
       y: 64.34099830518555
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.004s\nuser\t0m0.003s\nsys\t0m0.001s\n"
+    stderr: "\nreal\t0m0.006s\nuser\t0m0.001s\nsys\t0m0.005s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'echo hello > hello.txt'
@@ -40,10 +40,10 @@ nodes:
     pos:
       x: 117.70317404398193
       y: 163.90809638212838
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.009s\nuser\t0m0.006s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.006s\nuser\t0m0.001s\nsys\t0m0.005s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'touch example.txt'
@@ -53,12 +53,12 @@ nodes:
       cat hello.txt world.txt \
         > example.txt
     pos:
-      x: 452.83733006574585
-      y: 154.74021238461557
-    status: ran
+      x: 461.2062722231194
+      y: 145.53437601150458
+    status: idle
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.012s\nuser\t0m0.007s\nsys\t0m0.003s\n"
+    stderr: "\nreal\t0m0.010s\nuser\t0m0.005s\nsys\t0m0.002s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'cat hello.txt world.txt \
@@ -69,7 +69,7 @@ nodes:
     pos:
       x: 292.68205359418744
       y: 244.14120049776454
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
     stderr: ''
@@ -77,9 +77,9 @@ nodes:
   node-1797369171457-8hjj1:
     command: rm hello.txt example.txt world.txt
     pos:
-      x: 588.6441508852001
-      y: 242.68936662995443
-    status: ran
+      x: 631.3257558878057
+      y: 264.78337392542085
+    status: idle
     errcode: 0
     stdout: ''
     stderr: ''
@@ -90,11 +90,6 @@ nodes:
       x: 531.7298071912455
       y: 56.938249088066684
     status: ran
-    errcode: 0
-    stdout: |
-      works fine
-    stderr: ''
-    executed_command: cd ~/workforce; bash -c 'echo $TEXT'
 edges:
   8757fc4f-08a5-4aca-92d8-51088e9cca6e:
     source: a8059ffe-420a-458d-8e8e-268c9c1421e8

@@ -1,4 +1,4 @@
-import { ChangeEvent, CSSProperties, KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactFlow, {
   addEdge,
   Background,
@@ -21,11 +21,10 @@ import ReactFlow, {
   useNodesState,
   useOnSelectionChange,
   useReactFlow,
-  useStore,
-  useUpdateNodeInternals
+  useStore
 } from 'reactflow';
 import 'reactflow/dist/style.css';
-import { adaptBackendGraph, nodeDimensionsForLabel, statusColorMap } from './graph/adapters';
+import { adaptBackendGraph, statusColorMap } from './graph/adapters';
 import { BackendNodeLinkGraph, WorkflowGroup, WorkflowNodeData, WorkforceStatus } from './graph/types';
 import { RightPanel } from './components/RightPanel';
 import { GroupEditor, WorkspaceInfo, WorkspaceInfoEditor, WrapperEditor } from './components/ConfigurationEditor';
@@ -207,22 +206,15 @@ type RightDragState = {
   dragging: boolean;
 };
 
-const nodeWrapperBaseStyle: CSSProperties = {
-  padding: '10px 15px',
-  border: '1px solid #555',
-  background: 'white',
-  minWidth: 150,
-  textAlign: 'left',
-  boxSizing: 'border-box',
-  color: '#111827',
-  position: 'relative'
-};
+// Match the minimum node size in base.css for placement before React Flow measures it.
+const NODE_MIN_WIDTH = 150;
+const NODE_MIN_HEIGHT = 48;
 
 function getNodeIntersection(sourceNode: Node, targetNode: Node) {
-  const sourceWidth = sourceNode.width ?? (typeof sourceNode.style?.width === 'number' ? sourceNode.style.width : 150);
-  const sourceHeight = sourceNode.height ?? (typeof sourceNode.style?.height === 'number' ? sourceNode.style.height : 48);
-  const targetWidth = targetNode.width ?? (typeof targetNode.style?.width === 'number' ? targetNode.style.width : 150);
-  const targetHeight = targetNode.height ?? (typeof targetNode.style?.height === 'number' ? targetNode.style.height : 48);
+  const sourceWidth = sourceNode.width ?? NODE_MIN_WIDTH;
+  const sourceHeight = sourceNode.height ?? NODE_MIN_HEIGHT;
+  const targetWidth = targetNode.width ?? NODE_MIN_WIDTH;
+  const targetHeight = targetNode.height ?? NODE_MIN_HEIGHT;
   const sourceCenter = {
     x: sourceNode.position.x + sourceWidth / 2,
     y: sourceNode.position.y + sourceHeight / 2
@@ -304,89 +296,14 @@ function FloatingConnectionLine({
   return <path fill="none" stroke="#94a3b8" strokeWidth={2} strokeDasharray="5,5" d={edgePath} />;
 }
 
-const textDisplayStyle: CSSProperties = {
-  padding: 5,
-  cursor: 'text',
-  whiteSpace: 'pre-wrap'
-};
-
-const inputStyle: CSSProperties = {
-  width: 'auto',
-  minWidth: '100%',
-  display: 'inline-block',
-  boxSizing: 'border-box',
-  padding: 5,
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  font: 'inherit',
-  color: 'inherit',
-  resize: 'none',
-  overflow: 'hidden'
-};
-
-function parsePixelValue(value: string): number {
-  const parsed = parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function adjustTextareaSize(element: HTMLTextAreaElement): { width: number; height: number } {
-  element.style.height = 'auto';
-  element.style.height = `${element.scrollHeight}px`;
-
-  const computed = window.getComputedStyle(element);
-  const tempSpan = document.createElement('span');
-  tempSpan.style.visibility = 'hidden';
-  tempSpan.style.position = 'absolute';
-  tempSpan.style.whiteSpace = 'pre';
-  tempSpan.style.font = computed.font;
-  tempSpan.textContent = element.value || ' ';
-  document.body.appendChild(tempSpan);
-
-  const horizontalPadding = parsePixelValue(computed.paddingLeft) + parsePixelValue(computed.paddingRight);
-  const horizontalBorder = parsePixelValue(computed.borderLeftWidth) + parsePixelValue(computed.borderRightWidth);
-  const width = Math.ceil(tempSpan.offsetWidth + horizontalPadding + horizontalBorder + 2);
-
-  document.body.removeChild(tempSpan);
-  element.style.width = 'auto';
-  element.style.width = `${width}px`;
-
-  return { width, height: element.scrollHeight };
-}
-
-function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
+function WorkflowNode({ id, data }: NodeProps<WorkflowNodeData>) {
   const statusColor = statusColorMap[data.status];
-  const updateNodeInternals = useUpdateNodeInternals();
   const { setNodes } = useReactFlow<WorkflowNodeData>();
   const [isEditing, setIsEditing] = useState(false);
   const [draftLabel, setDraftLabel] = useState(data.command);
   const previousLabelRef = useRef(data.command);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const lastEditRequestRef = useRef<number | undefined>(data.editRequestId);
-
-  const resizeTextarea = useCallback(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const { width, height } = adjustTextareaSize(textarea);
-    const wrapperHorizontalPadding = 30;
-    const wrapperVerticalPadding = 20;
-    const wrapperBorderWidth = 8;
-    const nextDimensions = {
-      width: Math.max(150, width + wrapperHorizontalPadding + wrapperBorderWidth),
-      height: height + wrapperVerticalPadding + 2
-    };
-    setNodes((existingNodes) =>
-      existingNodes.map((node) =>
-        node.id === id
-          ? {
-              ...node,
-              style: { ...(node.style ?? {}), ...nextDimensions }
-            }
-          : node
-      )
-    );
-  }, [draftLabel, id, setNodes]);
 
   const updateNodeLabelLocally = useCallback(
     (nextLabel: string) => {
@@ -395,7 +312,6 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
           node.id === id
             ? {
                 ...node,
-                style: { ...(node.style ?? {}), ...nodeDimensionsForLabel(nextLabel) },
                 data: { ...node.data, label: nextLabel, command: nextLabel }
               }
             : node
@@ -441,24 +357,10 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
   }, [data.command, isEditing]);
 
   useEffect(() => {
-    updateNodeInternals(id);
-  }, [data.label, draftLabel, id, isEditing, updateNodeInternals]);
-
-  useEffect(() => {
-    if (!isEditing) return;
-    resizeTextarea();
-  }, [isEditing, resizeTextarea]);
-
-  useEffect(() => {
     if (!isEditing) return;
     textareaRef.current?.focus();
     textareaRef.current?.select();
   }, [isEditing]);
-
-  const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    adjustTextareaSize(event.target);
-    setDraftLabel(event.target.value);
-  };
 
   const handleStartEditing = (event: MouseEvent<HTMLElement>) => {
     event.stopPropagation();
@@ -480,36 +382,37 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
 
   return (
     <div
-      style={{
-        ...nodeWrapperBaseStyle,
-        border: selected ? '2px solid #111827' : '1px solid #555',
-        background: statusColor,
-        position: 'relative'
-      }}
+      className="workflow-node"
+      style={{ backgroundColor: statusColor }}
       onDoubleClick={handleStartEditing}
     >
       <Handle type="target" position={Position.Left} className="workflow-node__target-handle" />
       {isEditing ? (
-        <textarea
-          ref={textareaRef}
-          className="nodrag nowheel"
-          value={draftLabel}
-          aria-label="Node label"
-          rows={1}
-          spellCheck={false}
-          style={inputStyle}
-          onBlur={commitLabel}
-          onChange={handleDraftChange}
-          onKeyDown={handleKeyDown}
-          onMouseDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        />
+        <div className="workflow-node__editor">
+          <div className="workflow-node__label workflow-node__measure" aria-hidden="true">
+            {draftLabel}
+          </div>
+          <textarea
+            ref={textareaRef}
+            className="workflow-node__input nodrag nowheel"
+            value={draftLabel}
+            aria-label="Node label"
+            rows={1}
+            wrap="off"
+            spellCheck={false}
+            onBlur={commitLabel}
+            onChange={(event) => setDraftLabel(event.target.value)}
+            onKeyDown={handleKeyDown}
+            onMouseDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+          />
+        </div>
       ) : (
         <div
           role="button"
           tabIndex={0}
           title="Double click to edit node label"
-          style={textDisplayStyle}
+          className="workflow-node__label"
           onDoubleClick={handleStartEditing}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
@@ -518,7 +421,7 @@ function WorkflowNode({ id, data, selected }: NodeProps<WorkflowNodeData>) {
             }
           }}
         >
-          {data.label || ''}
+          {data.label.replace(/\r\n?/g, '\n')}
         </div>
       )}
       <Handle type="source" position={Position.Right} />
@@ -898,10 +801,6 @@ function AppContent() {
             if (!update) return node;
             return {
               ...node,
-              style: {
-                ...(node.style ?? {}),
-                ...nodeDimensionsForLabel(update.command ?? update.label ?? node.data.label)
-              },
               position: {
                 x: typeof update.x === 'undefined' ? node.position.x : Number(update.x),
                 y: typeof update.y === 'undefined' ? node.position.y : Number(update.y)
@@ -1082,12 +981,10 @@ function AppContent() {
   const handleAddNodeAtPosition = useCallback(
     (position: { x: number; y: number }) => {
       const id = `node-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const dims = nodeDimensionsForLabel(`node-${nodes.length + 1}`);
       const node = {
         id,
         type: 'workflowNode',
-        position: { x: position.x - dims.width / 2, y: position.y - dims.height / 2 },
-        style: dims,
+        position: { x: position.x - NODE_MIN_WIDTH / 2, y: position.y - NODE_MIN_HEIGHT / 2 },
         data: { label: `node-${nodes.length + 1}`, command: '', status: '' as WorkforceStatus }
       };
       setNodes((existing) => [...existing, node]);
