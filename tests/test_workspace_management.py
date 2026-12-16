@@ -149,12 +149,22 @@ def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(cli_using_wor
     assert capsys.readouterr().out.strip() == "B"
     assert cli.main(["node", "edit", "name", target, "B", "Second"]) == 0
     assert cli.main(["group", "add", target, "A", "B", "--id", "both"]) == 0
-    assert cli.main(["wrapper", "edit", target, "echo setup; {}"]) == 0
+    assert cli.main(["wrapper", "add", "--space", target, "setup", "bash -c {}"]) == 0
+    assert cli.main(["wrapper", "edit", "--space", target, "setup", "echo setup; bash -c {}"]) == 0
+    capsys.readouterr()
+    assert cli.main(["wrapper", "ls", "--space", target]) == 0
+    assert json.loads(capsys.readouterr().out) == {"setup": "echo setup; bash -c {}"}
+    assert cli.main(["wrapper", "add", "--space", target, "unused", "bash -c {}"]) == 0
+    assert cli.main(["wrapper", "rm", "--space", target, "unused"]) == 0
+    assert cli.main(["group", "add", "--space", target, "--id", "empty"]) == 0
     edge_id = graph.ctx.snapshot().edges["A", "B"]["id"]
     assert cli.main(["edge", "edit", "type", target, edge_id, "--nonblocking"]) == 0
     saved = workfile.load(target)
-    assert saved.graph["wrapper"] == "echo setup; {}"
-    assert saved.graph["groups"] == {"both": ("A", "B")}
+    assert saved.graph["wrappers"] == {"setup": "echo setup; bash -c {}"}
+    assert saved.graph["groups"] == [
+        {"id": "both", "nodes": ["A", "B"], "wrappers": []},
+        {"id": "empty", "nodes": [], "wrappers": []},
+    ]
     assert saved.nodes["B"]["command"] == "echo B" and saved.nodes["B"]["name"] == "Second"
     assert saved.edges["A", "B"] == {"id": edge_id, "edge_type": "non-blocking"}
 

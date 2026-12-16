@@ -88,7 +88,9 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `updateNodePositions` → `POST /workspace/<id>/edit-node-positions`
 - `updateNodeLabel` → `POST /workspace/<id>/edit-node-label`
 - `updateNodeCommand` → `POST /workspace/<id>/edit-node-command`
-- `updateWrapper` → `POST /workspace/<id>/edit-wrapper`
+- `addWrapper` → `POST /workspace/<id>/wrappers`
+- `updateWrapper` → `PUT /workspace/<id>/wrappers/<wrapper_id>`
+- `removeWrapper` → `DELETE /workspace/<id>/wrappers/<wrapper_id>`
 - `runWorkflow` → `POST /workspace/<id>/run`
 - `getNodeLog` → `GET /workspace/<id>/get-node-log/<node_id>`
 - `saveWorkflowAs` → `POST /workspace/<id>/save-as`
@@ -97,6 +99,8 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `openWorkflowDialog` → returns `BridgeProtocolError` in web mode (`"unsupported in web mode; client must provide path"`)
 - `stopRuns` → `POST /workspace/<id>/stop`
 - `addGroup` → `POST /workspace/<id>/groups`
+- `updateGroup` → `PATCH /workspace/<id>/groups/<group_id>`
+- `reorderGroups` → `PUT /workspace/<id>/group-order`
 - `removeGroup` → `DELETE /workspace/<id>/groups/<group_id>`
 - `openNodeWorkfiles` → `POST /workspace/<id>/open-node-workfiles`
 

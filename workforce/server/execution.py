@@ -10,20 +10,32 @@ from dataclasses import dataclass, field
 import networkx as nx
 
 from workforce.server.events import Event
+from workforce.workfile import group_members
+
+
+def wrapper_chain(graph, node):
+    return [
+        {"group_id": group["id"], "wrapper_id": wrapper}
+        for group in graph.graph.get("groups", [])
+        if node in group_members(graph, group)
+        for wrapper in group["wrappers"]
+    ]
+
 
 @dataclass(frozen=True)
 class ExecutionSettings:
-    wrapper: str | None
     outer_wrapper: str | None
     environment: dict[str, str]
     directory: str | None = None
 
-    def command(self, command):
-        if self.wrapper is None:
-            wrapped = f"bash -c {shlex.quote(command)}"
-        else:
-            wrapped = self.wrapper.replace("{}", command)
-        return self.outer_wrapper.replace("{}", wrapped) if self.outer_wrapper is not None else wrapped
+    def command(self, graph, node):
+        command = graph.nodes[node].get("command", "")
+        definitions = graph.graph.get("wrappers", {})
+        for layer in wrapper_chain(graph, node):
+            command = definitions[layer["wrapper_id"]].replace("{}", shlex.quote(command))
+        if self.outer_wrapper is not None:
+            command = self.outer_wrapper.replace("{}", shlex.quote(command))
+        return command
 
 
 @dataclass(eq=False)
@@ -77,10 +89,10 @@ def select_nodes(graph, filters, *, running=False):
     key = keys[0]
     value = filters[key]
     if key == "group":
-        groups = graph.graph.get("groups", {})
-        if not isinstance(value, str) or value not in groups:
-            raise WorkspaceError(f"Unknown group: {value}", 400)
-        return set(groups[value])
+        for group in graph.graph.get("groups", []):
+            if value == group["id"]:
+                return set(group_members(graph, group))
+        raise WorkspaceError(f"Unknown group: {value}", 400)
 
     def expand(key):
         seeds = filters[key]
@@ -209,7 +221,7 @@ class Scheduler:
         self.processes.add(task)
         self._status(node, "run")
         settings = self.settings[node]
-        command = settings.command(self.graph.nodes[node].get("command", ""))
+        command = settings.command(self.graph, node)
         worker = threading.Thread(target=self._execute, args=(task, command, settings), daemon=True)
         try:
             worker.start()
@@ -221,7 +233,7 @@ class Scheduler:
             with task.lock:
                 if not task.cancelled:
                     task.process = subprocess.Popen(
-                        command, shell=True, stdin=subprocess.DEVNULL,
+                        ["bash", "-c", command], stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                         encoding="utf-8", errors="replace", env={**os.environ, **settings.environment},
                         cwd=settings.directory,

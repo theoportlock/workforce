@@ -54,5 +54,32 @@ def test_node_add_after_and_remove_group_membership(workflow):
     assert node["name"] == "Display" and node["command"] == "echo B" and node["x"] == 100
     assert graph.ctx.snapshot().has_edge("A", "B")
     assert graph.edit("remove-node", node_ids=["B"]).status_code == 200
-    assert graph.ctx.snapshot().graph["groups"] == {"group": ("A",)}
+    assert graph.ctx.snapshot().graph["groups"] == [{"id": "group", "nodes": ["A"], "wrappers": []}]
     assert not graph.ctx.snapshot().edges
+
+
+def test_wrapper_and_group_edits_are_atomic_and_published(workflow):
+    graph = workflow({"A": "true", "B": "true"})
+    observer = graph.subscribe(kind="web")
+    assert graph.edit("wrappers", wrapper_id="shell", template="bash -c {}").status_code == 200
+    assert graph.edit("groups", group_id="first", node_ids=["A"], wrappers=["shell", "shell"]).status_code == 200
+    assert graph.edit("groups", group_id="all", wrappers=["shell"]).status_code == 200
+    assert graph.client.put(graph.url + "/group-order", json={"group_ids": ["all", "first"]}).status_code == 200
+    state = graph.client.get(graph.url + "/get-graph").json
+    assert next(node["wrapper_chain"] for node in state["nodes"] if node["id"] == "A") == [
+        {"group_id": group_id, "wrapper_id": "shell"} for group_id in ["all", "first", "first"]
+    ]
+    assert observer.received("graph_update")[-1]["graph"] == state["graph"]
+    assert graph.client.delete(graph.url + "/wrappers/shell").status_code == 409
+    assert graph.client.patch(graph.url + "/groups/first", json={"node_ids": ["B"], "wrappers": ["missing"]}).status_code == 400
+    assert graph.client.put(graph.url + "/group-order", json={"group_ids": ["all", "stale"]}).status_code == 409
+    assert graph.client.get(graph.url + "/get-graph").json == state
+    assert graph.edit("add-node", node_id="C", command="true").status_code == 200
+    listed = graph.client.get(graph.url + "/groups").json["groups"]
+    assert [group["id"] for group in listed] == ["all", "first"]
+    assert listed[0]["nodes"] == ["A", "B", "C"]
+
+    for group in ("first", "all"):
+        assert graph.client.patch(graph.url + "/groups/" + group, json={"wrappers": []}).status_code == 200
+    assert graph.client.delete(graph.url + "/wrappers/shell").status_code == 200
+    assert graph.client.get(graph.url + "/get-graph").json["graph"]["wrappers"] == {}

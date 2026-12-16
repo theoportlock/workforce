@@ -45,7 +45,7 @@ The same work can be inspected and run from the CLI:
    workforce status ./Workfile.wf
    workforce space run ./Workfile.wf
    workforce space run ./Workfile.wf --nodes <node-id>
-   workforce space run ./Workfile.wf --wrapper 'docker run image bash -c "{}"'
+   workforce space run ./Workfile.wf --wrapper 'docker run image bash -c {}'
 
 Use ``./Workfile.wf`` to execute a fresh detached copy and ``-o results.wf``
 to save that copy’s node results.

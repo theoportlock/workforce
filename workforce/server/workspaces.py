@@ -128,7 +128,7 @@ def new(*, name=None, path=None):
     with _contexts_lock:
         if workspace_id in _contexts or (path and find_by_path(path)):
             raise WorkspaceError(f"Workspace already loaded: {workspace_id}", 409)
-        graph = nx.DiGraph(name=Path(path).stem if path else name, groups={})
+        graph = nx.DiGraph(name=Path(path).stem if path else name, wrappers={}, groups=[])
         if path:
             try:
                 edit.save_graph(graph, path, overwrite=False)

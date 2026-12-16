@@ -9,9 +9,9 @@ from flask import current_app, g, jsonify, request, send_from_directory
 
 from workforce import edit, workfile
 from workforce.server import workspaces
-from workforce.server.execution import ExecutionSettings, select_nodes
+from workforce.server.execution import ExecutionSettings, select_nodes, wrapper_chain
 from workforce.server.sockets import claim_workspace, release_workspace
-from workforce.utils import http_origin, workspace_id_from_segment, workspace_url_segment
+from workforce.utils import RUN_LOCAL_ORIGIN_ENV, http_origin, workspace_id_from_segment, workspace_url_segment
 from workforce.web import frontend_file
 
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -52,9 +52,11 @@ def serialize_graph_lightweight(graph, ready_edges=()):
     data = nx.node_link_data(graph, edges="links")
     data["graph"] = {
         **graph.graph,
-        "wrapper": graph.graph.get("wrapper", workfile.DEFAULT_WRAPPER),
+        "wrappers": graph.graph.get("wrappers", {}),
+        "groups": graph.graph.get("groups", []),
     }
     for node in data["nodes"]:
+        node["wrapper_chain"] = wrapper_chain(graph, node["id"])
         node["label"] = node.get("name", node.get("command", ""))
         for field in workfile.RESULT_FIELDS:
             node.pop(field, None)
@@ -67,21 +69,24 @@ def serialize_graph_lightweight(graph, ready_edges=()):
 
 def _settings(ctx, data, endpoint, output=None):
     outer = data.get("wrapper")
-    if outer is not None and not isinstance(outer, str):
-        raise workspaces.WorkspaceError("Wrapper must be a string", 400)
+    if outer is not None:
+        try:
+            workfile.wrapper_template(outer, "Run wrapper")
+        except workfile.WorkfileError as error:
+            raise workspaces.WorkspaceError(str(error), 400) from error
     env = data.get("environment", {})
     if not isinstance(env, dict) or not all(
         ENV_NAME.fullmatch(name) and isinstance(value, str) and "\0" not in value
         for name, value in env.items()
     ):
         raise workspaces.WorkspaceError("Environment must map uppercase names to strings", 400)
-    environment = {**env, "WORKFORCE_URL": endpoint}
+    environment = {**env, "WORKFORCE_URL": endpoint, RUN_LOCAL_ORIGIN_ENV: endpoint}
     if output is not None:
         environment["OUTPUT"] = output
     path = ctx.workfile_path or ctx.source_path
     directory = os.path.dirname(path) if path is not None else None
     return ExecutionSettings(
-        ctx.cached_graph.graph.get("wrapper"), outer, environment,
+        outer, environment,
         directory if directory and os.path.isdir(directory) else None,
     )
 
@@ -451,9 +456,18 @@ def register_routes(app):
             raise workspaces.WorkspaceError("positions must be a nonempty list of objects", 400)
         return mutate(edit.edit_node_positions_in_graph, positions, event="position")
 
-    @app.post("/workspace/<workspace_id>/edit-wrapper")
-    def edit_wrapper(workspace_id):
-        return mutate(edit.edit_wrapper_in_graph, _json_object().get("wrapper"))
+    @app.post("/workspace/<workspace_id>/wrappers")
+    def add_wrapper(workspace_id):
+        data = _json_object()
+        return mutate(edit.set_wrapper_in_graph, data.get("wrapper_id"), data.get("template"), create=True)
+
+    @app.put("/workspace/<workspace_id>/wrappers/<path:wrapper_id>")
+    def edit_wrapper(workspace_id, wrapper_id):
+        return mutate(edit.set_wrapper_in_graph, wrapper_id, _json_object().get("template"))
+
+    @app.delete("/workspace/<workspace_id>/wrappers/<path:wrapper_id>")
+    def remove_wrapper(workspace_id, wrapper_id):
+        return mutate(edit.remove_wrapper_from_graph, wrapper_id)
 
     @app.post("/workspace/<workspace_id>/edit-node-label")
     def edit_node_label(workspace_id):
@@ -480,18 +494,34 @@ def register_routes(app):
     @app.get("/workspace/<workspace_id>/groups")
     def list_groups(workspace_id):
         graph = _workspace().snapshot()
-        groups = graph.graph.get("groups", {})
-        return jsonify({"groups": [
-            {"id": group_id, "nodes": nodes, "edges": [
-                attrs["id"] for _, _, attrs in graph.subgraph(nodes).edges(data=True)
-            ]}
-            for group_id, nodes in groups.items()
-        ]})
+        groups = []
+        for group in graph.graph.get("groups", []):
+            nodes = list(workfile.group_members(graph, group))
+            groups.append({
+                **group, "nodes": nodes,
+                "edges": [attrs["id"] for _, _, attrs in graph.subgraph(nodes).edges(data=True)],
+            })
+        return jsonify({"groups": groups})
+
+    def group_fields(data):
+        return {
+            field: data[key]
+            for key, field in (("node_ids", "nodes"), ("wrappers", "wrappers"))
+            if key in data
+        }
 
     @app.post("/workspace/<workspace_id>/groups")
     def add_group(workspace_id):
         data = _json_object()
-        return mutate(lambda graph: edit.add_group_to_graph(graph, _selected_node_ids(graph, data), data.get("group_id")))
+        return mutate(edit.add_group_to_graph, group_fields(data), data.get("group_id"))
+
+    @app.patch("/workspace/<workspace_id>/groups/<path:group_id>")
+    def edit_group(workspace_id, group_id):
+        return mutate(edit.edit_group_in_graph, group_id, group_fields(_json_object()))
+
+    @app.put("/workspace/<workspace_id>/group-order")
+    def reorder_groups(workspace_id):
+        return mutate(edit.reorder_groups_in_graph, _json_object().get("group_ids"))
 
     @app.delete("/workspace/<workspace_id>/groups/<path:group_id>")
     def remove_group(workspace_id, group_id):

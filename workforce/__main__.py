@@ -57,17 +57,23 @@ def _origin(url):
         raise UsageError(f"Invalid server URL: {url}") from error
 
 
+def _loopback(host):
+    if host in {"localhost", "localhost."}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _local_bind(url):
     parts = urlsplit(url)
     if parts.scheme != "http":
         return None
     if parts.hostname == "localhost":
         return "127.0.0.1", parts.port or 80
-    try:
-        if ipaddress.ip_address(parts.hostname).is_loopback:
-            return parts.hostname, parts.port or 80
-    except ValueError:
-        pass
+    if _loopback(parts.hostname):
+        return parts.hostname, parts.port or 80
     return None
 
 
@@ -134,13 +140,14 @@ class WorkspaceClient:
             raise ClientError(data.get("error") or f"Request failed (HTTP {response.status_code})", response.status_code)
         return data
 
-    def list(self, *, processes=False, target=False):
+    def list(self, *, processes=False, target=False, run_paths=False):
         params = {"processes": "1"} if processes else {}
         if target:
             if self.exact_id is not None:
                 params["id"] = self.exact_id
             elif self.target:
-                params.update(id=self.target, path=os.path.abspath(self.target))
+                path = self.run_path(self.target) if run_paths else os.path.abspath(self.target)
+                params.update(id=self.target, path=path)
         result = self.request("GET", "/workspaces", params=params)
         if not isinstance(result.get("workspaces"), list):
             raise ClientError(f"Unexpected workspace list from {self.origin}")
@@ -158,7 +165,13 @@ class WorkspaceClient:
             start_server(host=bind[0], port=bind[1], on_demand=True)
             self.list()
 
-    def resolve(self, *, load=False, optional=False, name=None):
+    def run_path(self, path):
+        local_origin = os.environ.get(utils.RUN_LOCAL_ORIGIN_ENV)
+        if _loopback(urlsplit(self.origin).hostname) or self.origin == local_origin:
+            return os.path.abspath(path)
+        return path
+
+    def resolve(self, *, load=False, optional=False, name=None, run_paths=False):
         if self.target is None:
             candidates = [workspace for workspace in self.list() if not workspace.get("detached")]
             if len(candidates) == 1:
@@ -168,7 +181,7 @@ class WorkspaceClient:
             reason = "Multiple workspaces are loaded" if candidates else "No workspace is loaded"
             raise UsageError(f"{reason}. Use 'wf server ls', then select with --space or WORKFORCE_WORKSPACE")
         try:
-            matches = self.list(target=True)
+            matches = self.list(target=True, run_paths=run_paths)
             if matches:
                 if name is not None and name != matches[0]["workspace_id"]:
                     raise ClientError(f"Workspace is already registered as {matches[0]['workspace_id']}", 409)
@@ -178,7 +191,8 @@ class WorkspaceClient:
                 raise
         if load and self.exact_id is None:
             try:
-                data = {"path": os.path.abspath(self.target), "reuse": True}
+                path = self.run_path(self.target) if run_paths else os.path.abspath(self.target)
+                data = {"path": path, "reuse": True}
                 if name is not None:
                     data["name"] = name
                 return self.request("POST", "/workspace/register", json=data)
@@ -240,12 +254,16 @@ def _run(args):
         name: value for name, value in os.environ.items()
         if re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
     }
+    payload["environment"].update({
+        name.removeprefix("environment_"): value
+        for name, value in vars(args).items() if name.startswith("environment_")
+    })
     if direct:
-        payload["source"] = os.path.abspath(target)
+        payload["source"] = client.run_path(target)
         if args.output is not None:
-            payload["output"] = os.path.abspath(args.output)
+            payload["output"] = client.run_path(args.output)
         return Runner(client).start(payload)
-    workspace = client.resolve(load=args.operation != "bare")
+    workspace = client.resolve(load=args.operation != "bare", run_paths=True)
     return Runner(client, workspace).start(payload)
 
 
@@ -337,8 +355,10 @@ def _graph_operation(args):
     if workspace is None:
         workspace = client.resolve(load=True)
     path, fields, method = {
-        "wrapper_cat": ("/get-graph", (), "GET"),
-        "wrapper_edit": ("/edit-wrapper", ("wrapper",), "POST"),
+        "wrapper_ls": ("/get-graph", (), "GET"),
+        "wrapper_add": ("/wrappers", ("wrapper_id", "template"), "POST"),
+        "wrapper_edit": ("/wrappers", ("template",), "PUT"),
+        "wrapper_rm": ("/wrappers", (), "DELETE"),
         "node_add": ("/add-node", ("command", "node_id", "after", "x", "y"), "POST"),
         "node_edit_status": ("/edit-nodes", ("value",), "POST"),
         "node_edit_command": ("/edit-nodes", ("value",), "POST"),
@@ -369,15 +389,17 @@ def _graph_operation(args):
         data["all"] = True
     elif operation == "group_rm":
         path += "/" + quote(args.group_id, safe="")
-    result = client.workspace_request(method, workspace, path, **({"json": data} if method == "POST" else {}))
-    if operation == "wrapper_cat":
-        print(result["graph"]["wrapper"])
+    elif operation in {"wrapper_edit", "wrapper_rm"}:
+        path += "/" + quote(args.wrapper_id, safe="")
+    result = client.workspace_request(method, workspace, path, **({"json": data} if method in {"POST", "PUT"} else {}))
+    if operation == "wrapper_ls":
+        print(json.dumps(result["graph"]["wrappers"], ensure_ascii=False, indent=2))
     elif operation == "node_open":
         for linked in result["workspaces"]:
             url = client.workspace_url(linked)
             print(url)
             _launch_browser(url)
-    elif operation in {"node_add", "edge_add", "group_add"}:
+    elif operation in {"node_add", "edge_add", "group_add", "wrapper_add"}:
         print(result[operation.replace("_add", "_id")])
     elif operation == "node_status":
         print(json.dumps(result["nodes"][0] if len(node_ids) == 1 else result, ensure_ascii=False, indent=2))
@@ -534,7 +556,11 @@ def _workspace_arguments(parser, *, positional=True):
     return parser
 
 
-def _run_arguments(parser, *, direct=False):
+def _run_arguments(parser, *, direct=False, environment_names=()):
+    parser.epilog = "Pass workflow variables with --NAME VALUE or --NAME=VALUE (uppercase names)."
+    for name in environment_names:
+        parser.add_argument(f"--{name}", dest=f"environment_{name}", help=argparse.SUPPRESS,
+                            default=argparse.SUPPRESS)
     if direct:
         parser.add_argument("workspace")
     else:
@@ -547,7 +573,7 @@ def _run_arguments(parser, *, direct=False):
         parser.set_defaults(output=None)
 
 
-def _parser():
+def _parser(environment_names=()):
     parser = argparse.ArgumentParser(prog="workforce", description="Manage and run Workforce workspaces")
     parser.add_argument("--server-url", metavar="URL", help="select a Workforce server")
     parser.add_argument("-v", "--version", action="version", version=f"Workforce version {__version__}")
@@ -589,7 +615,7 @@ def _parser():
     stop = _workspace_arguments(command(actions, "stop", _stop, "Cancel queued work and stop running nodes"))
     _selection_arguments(stop, stop=True)
     for group in (commands, actions):
-        _run_arguments(command(group, "run", _run, "Run a linked workspace"))
+        _run_arguments(command(group, "run", _run, "Run a linked workspace"), environment_names=environment_names)
         new = command(group, "new", _new, "Create a workspace")
         new.add_argument("name_or_path", metavar="ID")
         new.add_argument("--file", metavar="FILE")
@@ -610,14 +636,18 @@ def _parser():
         )
         if multiple:
             selection_help = "node IDs to remove" if operation == "node_rm" else "node IDs (default: all nodes)"
+            if operation == "group_add":
+                selection_help = "node IDs (default: empty group)"
             leaf.add_argument("node_ids", nargs="*", metavar="NODE_ID", help=selection_help)
         for argument in arguments:
             leaf.add_argument(argument)
         return leaf
 
-    wrappers = subgroup(commands, "wrapper", "View and edit the graph wrapper")
-    graph_command(wrappers, "cat", "wrapper_cat", "Show the graph wrapper")
-    graph_command(wrappers, "edit", "wrapper_edit", "Set the graph wrapper", "wrapper")
+    wrappers = subgroup(commands, "wrapper", "Manage named shell wrapper templates")
+    graph_command(wrappers, "ls", "wrapper_ls", "List wrappers")
+    graph_command(wrappers, "add", "wrapper_add", "Create a wrapper", "wrapper_id", "template")
+    graph_command(wrappers, "edit", "wrapper_edit", "Update a wrapper", "wrapper_id", "template")
+    graph_command(wrappers, "rm", "wrapper_rm", "Remove an unused wrapper", "wrapper_id")
     nodes = subgroup(commands, "node", "Create and edit graph nodes")
     add = graph_command(nodes, "add", "node_add", "Add a command node", "command")
     add.add_argument("--id", dest="node_id")
@@ -662,10 +692,16 @@ def _parser():
 
 
 def main(argv=None):
-    parser = _parser()
     global_options = argparse.ArgumentParser(prog="workforce", add_help=False, allow_abbrev=False)
     global_options.add_argument("--server-url")
     options, remaining = global_options.parse_known_args(argv)
+    environment_names = set()
+    for token in remaining:
+        if token == "--":
+            break
+        if match := re.fullmatch(r"--([A-Z][A-Z0-9_]*)(?:=.*)?", token, flags=re.DOTALL):
+            environment_names.add(match[1])
+    parser = _parser(sorted(environment_names))
     if not remaining:
         parser.print_help()
         return 0
@@ -675,7 +711,7 @@ def main(argv=None):
             raise UsageError(f"Use {RETIRED_COMMANDS[first]} in place of '{first}'")
         if first not in COMMANDS and not first.startswith("-"):
             bare = argparse.ArgumentParser(prog="workforce", allow_abbrev=False)
-            _run_arguments(bare, direct=True)
+            _run_arguments(bare, direct=True, environment_names=sorted(environment_names))
             args = bare.parse_args(remaining)
             args.handler = _run
             args.operation = "bare"

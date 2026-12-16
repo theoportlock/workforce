@@ -1,9 +1,10 @@
 #!/usr/bin/env workforce
 name: prime_number_generator_LLM
-wrapper: |-
-  sleep 1
-  MODEL=gemma4:e2b
-  {}
+wrappers:
+  model: |-
+    sleep 1
+    export MODEL=gemma4:e2b
+    bash -c {}
 nodes:
   cf7bb102-eb38-442a-bbdf-6a688802514a:
     command: |-
@@ -89,4 +90,6 @@ edges:
     source: ab0b260a-9b9e-426b-9d52-f739cdd21b84
     target: cf7bb102-eb38-442a-bbdf-6a688802514a
     type: blocking
-groups: {}
+groups:
+  - id: all
+    wrappers: [model]

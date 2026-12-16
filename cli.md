@@ -53,10 +53,10 @@ wf server top [--space WORKSPACE] [--interval SECONDS]
 wf server open [WORKSPACE | --space WORKSPACE] [--name ID] # alias to wf open also
 wf space new ID [--file FILE]
 wf space save FILE [--space WORKSPACE] [--force]
-wf space run [--space WORKSPACE] [--wrapper TEMPLATE] [SELECTION]
+wf space run [--space WORKSPACE] [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION]
 wf space stop [--space WORKSPACE] [--nodes NODE_ID ... | --group GROUP_ID]
 wf space ps [--space WORKSPACE]
-wf ./WORKFILE.wf [--wrapper TEMPLATE] [SELECTION] [-o FILE]
+wf ./WORKFILE.wf [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION] [-o FILE]
 ```
 
 - Keep `wf new`, `wf save`, and `wf run` as aliases for the corresponding `space`
@@ -71,7 +71,14 @@ wf ./WORKFILE.wf [--wrapper TEMPLATE] [SELECTION] [-o FILE]
   `--force` to replace an existing file other than its currently linked file.
 - Linked runs use the registered workspace. `wf ./WORKFILE.wf` and executable
   workfiles start in a fresh detached workspace. `-o FILE` saves a separate
-  results workfile for a detached run. `--wrapper` applies to the current run.
+  results workfile for a detached run. `--wrapper` adds an outermost shell
+  template with one literal `{}` in an unquoted argument position.
+- Pass workflow parameters with `--NAME VALUE` or `--NAME=VALUE`. Names match
+  `[A-Z][A-Z0-9_]*` and explicit values override exported variables of the same
+  name. The server exposes the values to wrapper templates and node commands.
+- With a loopback server, relative workfile paths and `-o` resolve from the
+  invocation directory. With other endpoints, they resolve from the server
+  working directory. Parameter values are sent as provided.
 - With no selection, run the entire graph. `--nodes NODE_ID ...` runs the listed
   nodes, and `--group GROUP_ID` runs the group's members. `--from NODE_ID ...`
   includes the given nodes and their descendants. `--until NODE_ID ...` includes
@@ -125,16 +132,26 @@ wf node edit command prepare report --to 'echo ready' --space analysis
 wf node reset --space Workfile.wf  # reset every node's status and captured output
 ```
 
-## Groups and wrapper
+## Groups and wrappers
 
 ```text
 wf group add [NODE_ID ...] [--id GROUP_ID] [--space WORKSPACE]
 wf group ls [--space WORKSPACE]
 wf group rm GROUP_ID [--space WORKSPACE]
-wf wrapper cat [--space WORKSPACE]
-wf wrapper edit TEMPLATE [--space WORKSPACE]
+wf wrapper ls [--space WORKSPACE]
+wf wrapper add ID TEMPLATE [--space WORKSPACE]
+wf wrapper edit ID TEMPLATE [--space WORKSPACE]
+wf wrapper rm ID [--space WORKSPACE]
 ```
 
 `group add` prints the group ID. The group includes the selected nodes and the
-edges between them. `group rm` removes the group definition and keeps its nodes
-and edges.
+edges between them. Omitting node IDs creates an empty group. To create a
+dynamic selection for every current node, use `wf group add --id all`.
+`group rm` removes the group definition and keeps its nodes and edges.
+
+Assign wrappers and change their order in the **Groups** editor or in the
+workfile. Remove assignments before deleting a wrapper definition.
+
+```sh
+./analysis.wf --INPUT results/test.tsv --WORK results/work -o results/work/analysis.out.wf
+```

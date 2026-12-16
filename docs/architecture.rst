@@ -44,9 +44,9 @@ worker checks each returned process identity against its current node before
 applying the result. The server records active PIDs in memory and returns node
 output through scoped Socket.IO subscriptions.
 
-The built-in Bash wrapper passes each command as one argument. Custom graph
-wrappers substitute the command verbatim and an optional request wrapper
-substitutes the graph-wrapped command. The worker captures the wrapper and
-environment when it first enrols a node. Commands start in the directory of the
-linked or source workfile when one is available. A nested workfile uses the
-reachable server endpoint supplied through ``WORKFORCE_URL``.
+At dispatch, the worker resolves the current saved node command and the ordered
+wrapper assignments of its groups. Bash executes the resulting command. Each
+wrapper receives the shell-quoted inner command through its literal ``{}``
+placeholder. On first enrollment the worker records the request environment,
+working directory, and any transient outer wrapper. A nested workfile uses
+the server endpoint supplied through ``WORKFORCE_URL``.

@@ -52,10 +52,12 @@ def remove_nodes_from_graph(path, node_ids):
         return {"error": f"Unknown node: {missing}", "code": 404}
     graph.remove_nodes_from(node_ids)
     removed = set(node_ids)
-    graph.graph["groups"] = {
-        group: tuple(node for node in members if node not in removed)
-        for group, members in graph.graph.get("groups", {}).items()
-    }
+    graph.graph["groups"] = [
+        group if group["id"] == "all" else {
+            **group, "nodes": [node for node in group["nodes"] if node not in removed],
+        }
+        for group in graph.graph.get("groups", [])
+    ]
     save_graph(graph, path)
     return {"status": "removed"}
 
@@ -147,18 +149,6 @@ def edit_node_positions_in_graph(path, positions):
     return {"status": "updated", "count": len(updates), **({"missing_nodes": missing} if missing else {})}
 
 
-def edit_wrapper_in_graph(path, wrapper):
-    graph = load_graph(path)
-    if wrapper is None:
-        graph.graph.pop("wrapper", None)
-    elif isinstance(wrapper, str):
-        graph.graph["wrapper"] = wrapper
-    else:
-        return {"error": "Wrapper must be a string"}
-    save_graph(graph, path)
-    return {"status": "updated"}
-
-
 def edit_node_label_in_graph(path, node_id, label):
     graph = load_graph(path)
     if node_id not in graph:
@@ -192,21 +182,73 @@ def remove_node_logs_in_graph(path, node_ids):
     return {"status": "cleared", "count": len(set(node_ids))}
 
 
-def add_group_to_graph(graph, node_ids, group_id=None):
+def _set_configuration(graph, *, wrappers=None, groups=None):
+    graph.graph.update(workfile.configuration(
+        graph,
+        graph.graph.get("wrappers", {}) if wrappers is None else wrappers,
+        graph.graph.get("groups", []) if groups is None else groups,
+    ))
+
+
+def set_wrapper_in_graph(graph, wrapper_id, template, *, create=False):
+    wrapper_id = workfile.identifier(wrapper_id, "Wrapper ID")
+    wrappers = graph.graph.get("wrappers", {})
+    if create and wrapper_id in wrappers:
+        return {"error": f"Duplicate wrapper ID: {wrapper_id}", "code": 409}
+    if not create and wrapper_id not in wrappers:
+        return {"error": "Wrapper not found", "code": 404}
+    _set_configuration(graph, wrappers={**wrappers, wrapper_id: template})
+    return {"wrapper_id": wrapper_id}
+
+
+def remove_wrapper_from_graph(graph, wrapper_id):
+    wrappers = graph.graph.get("wrappers", {}).copy()
+    if wrapper_id not in wrappers:
+        return {"error": "Wrapper not found", "code": 404}
+    references = [group["id"] for group in graph.graph.get("groups", []) if wrapper_id in group["wrappers"]]
+    if references:
+        return {"error": f"Wrapper is assigned to groups: {', '.join(references)}", "code": 409}
+    del wrappers[wrapper_id]
+    _set_configuration(graph, wrappers=wrappers)
+    return {"status": "removed"}
+
+
+def add_group_to_graph(graph, fields, group_id=None):
     group_id = str(uuid.uuid4()) if group_id is None else workfile.identifier(group_id, "Group ID")
-    groups = graph.graph.get("groups", {})
-    if group_id in groups:
+    groups = graph.graph.get("groups", [])
+    if any(group["id"] == group_id for group in groups):
         return {"error": f"Duplicate group ID: {group_id}", "code": 409}
-    if any(node not in graph for node in node_ids):
-        return {"error": "All group nodes must exist", "code": 404}
-    graph.graph["groups"] = {**groups, group_id: tuple(dict.fromkeys(node_ids))}
+    record = {"id": group_id, **fields}
+    if group_id != "all":
+        record.setdefault("nodes", [])
+    _set_configuration(graph, groups=[*groups, record])
     return {"group_id": group_id}
 
 
-def remove_group_from_graph(graph, group_id):
-    groups = graph.graph.get("groups", {}).copy()
-    if group_id not in groups:
+def edit_group_in_graph(graph, group_id, fields):
+    groups = graph.graph.get("groups", [])
+    if not any(group["id"] == group_id for group in groups):
         return {"error": "Group not found", "code": 404}
-    del groups[group_id]
-    graph.graph["groups"] = groups
+    _set_configuration(graph, groups=[
+        {**group, **fields} if group["id"] == group_id else group for group in groups
+    ])
+    return {"status": "updated"}
+
+
+def remove_group_from_graph(graph, group_id):
+    groups = graph.graph.get("groups", [])
+    remaining = [group for group in groups if group["id"] != group_id]
+    if len(remaining) == len(groups):
+        return {"error": "Group not found", "code": 404}
+    _set_configuration(graph, groups=remaining)
     return {"status": "removed"}
+
+
+def reorder_groups_in_graph(graph, group_ids):
+    groups = {group["id"]: group for group in graph.graph.get("groups", [])}
+    if not isinstance(group_ids, list) or any(not isinstance(key, str) for key in group_ids):
+        return {"error": "group_ids must be a list of group IDs"}
+    if len(group_ids) != len(groups) or set(group_ids) != groups.keys():
+        return {"error": "Group order must include each current group exactly once", "code": 409}
+    _set_configuration(graph, groups=[groups[key] for key in group_ids])
+    return {"status": "updated"}

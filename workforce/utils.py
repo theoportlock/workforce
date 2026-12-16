@@ -21,7 +21,8 @@ import signal
 import subprocess
 import time
 
-# -----------------------------------------------------------------------------
+RUN_LOCAL_ORIGIN_ENV = "_WORKFORCE_LOCAL_RUN_ORIGIN"
+
 # Workspace identification
 # -----------------------------------------------------------------------------
 

@@ -58,7 +58,8 @@ Workfiles use YAML and the `.wf` extension. With executable permissions and the 
 ```yaml
 #!/usr/bin/env workforce
 name: species_correlation
-wrapper: bash -c '{}'
+wrappers:
+  bash: bash -c {}
 nodes:
   filter:
     command: |
@@ -73,7 +74,9 @@ edges:
     target: correlate
     type: blocking
 groups:
-  analysis: [filter, correlate]
+  - id: analysis
+    nodes: [filter, correlate]
+    wrappers: [bash]
 ```
 
 The name defaults to the filename. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
@@ -88,17 +91,17 @@ Each directed edge has a unique ID, source, target, and type. A blocking edge is
 
 ### 3.4 Groups
 
-Groups are named collections of nodes and the edges between those nodes. They can serve as run and stop targets. The planned editor interactions select a group’s nodes or assign the current selection to a group.
+Groups are an ordered list. Each ordinary group has an ID and a list of node IDs. Groups may overlap or be empty and serve as run and stop targets. An explicitly defined `all` group omits `nodes` and includes every current node. The browser group picker selects saved membership.
 
 ### 3.5 Wrappers and parameters
 
-When the graph wrapper is omitted, Workforce passes the command to `bash -c` as a single argument, including multi-line commands. An explicit wrapper is a shell template whose `{}` placeholders are replaced verbatim. The wrapper author controls shell quoting. Wrappers can set the working directory, load an environment, or launch a container or batch scheduler.
+A workfile stores named shell templates in `wrappers`. Each group can list wrapper IDs in execution order. For a node that matches several groups, Workforce applies the groups and their assignments from inner to outer. Repeated assignments apply each time. An omitted `wrappers` or `groups` field represents an empty collection.
 
-A request may supply `--wrapper` as an outer template. The server substitutes the node command into the graph wrapper, then substitutes that result into the request wrapper. For example, `--wrapper 'cd /work && {}'` applies the requested working directory before running the graph’s wrapped command. Wrapper chaining is required. Both graph wrapper edits and the application of a request wrapper are ordered by the workspace mutation queue.
+Each template uses exactly one literal `{}` in an unquoted shell argument position, as in `bash -c {}`. Workforce shell-quotes the accumulated command at every substitution and evaluates the outer command with Bash. A node with no wrappers runs directly in Bash. A request can add an outermost layer with `--wrapper 'cd /work && bash -c {}'`.
 
-The CLI sends exported environment variables with names matching `[A-Z][A-Z0-9_]*`. Variables supplied inline before an invocation are included by the same rule. The server overlays the supplied values on the subprocess environment so the entire wrapper chain can read them. It passes values as environment entries and preserves spaces, quotes, and newlines in those values.
+The CLI sends exported environment variables that match `[A-Z][A-Z0-9_]*` and accepts explicit arguments such as `--INPUT results/test.tsv` or `--WORK=results/work`. Explicit arguments override exported values. The server overlays the request environment onto the subprocess environment, so both wrappers and node commands can read the values. Spaces, quotes, and newlines pass through as data.
 
-When a node is first enrolled for execution, the worker captures its effective wrapper and parameter values. An overlapping request joins the node’s existing execution with those settings. An execution already enrolled can therefore use different settings from newly enrolled nodes in the same request. Later wrapper edits apply to nodes enrolled after the edit.
+On first enrollment, the worker records the request environment, working directory, and transient wrapper. An overlapping request uses those settings for shared nodes. At dispatch the worker reads the current saved node command and wrapper chain, so a queued node can pick up edits before it starts.
 
 ### 3.6 Linked, detached, and output workfiles
 
@@ -113,18 +116,18 @@ DATA=results/species.tsv OUT=results/species_correlation.tsv \
   ./species_correlation.wf -o results/species_correlation_out.wf
 ```
 
-Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. The CLI resolves relative source and output paths from its invocation directory before submitting them. The server interprets the paths on its filesystem, including when the client connects remotely. PIDs and active scheduling state are never restored from workfile output.
+Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. For a loopback connection, relative workfile and output paths are based on the CLI invocation directory. For a non-loopback connection, they are based on the server working directory and refer to its filesystem. Workflow parameter values are passed as supplied. Relative paths used by node commands follow the node’s working directory. PIDs and active scheduling state are never restored from workfile output.
 
 ## 4. Execution lifecycle and client results
 
 1. **Resolve the workspace.** The CLI connects to the server and starts a local server on demand. `workforce space run` uses a workspace ID or loads a linked workfile. A direct workfile invocation creates a detached workspace as described in Section 3.6.
 2. **Register the request.** The graph worker resolves and validates the selected node set, enrols nodes and edges, and associates the caller’s result subscription before any dispatch. It keeps the selection and completion state in memory for the duration of the request. Workforce has no run IDs or stored run objects.
-3. **Dispatch and monitor.** The engine launches runnable nodes with the captured wrapper and parameters, tracks their PIDs, captures stdout and stderr, and queues their results for the worker.
+3. **Dispatch and monitor.** The engine launches runnable nodes with the current saved command and wrappers and the captured request settings, tracks their PIDs, captures stdout and stderr, and queues their results for the worker.
 4. **Publish node results.** The worker sets the node to `ran` on exit code zero or `fail` on a nonzero exit. It records the latest output and publishes a node event with the node ID, stdout, stderr, and process exit code. Both success and failure produce output events. A runner client prints the node identifier and sends each stream to the corresponding CLI output stream.
 5. **Propagate and settle.** The worker applies dependency activations and failure effects before checking whether a selection is finished. A node that can dispatch again as a result of those changes remains part of the active selection.
 6. **Return the request result.** The server sends the caller its terminal result once the selected nodes are settled and any requested output workfile is finalized. The CLI exits zero if every selected node completed successfully or was already `ran` when accepted and remained successful. It exits nonzero for a rejected request, a selected node failure, a node skipped after upstream failure, a selection blocked without any remaining way to progress, or an output workfile write error. A later retry by another caller does not erase a failure observed by the first request. A failed branch does not prevent an independent selected branch from finishing before the result is sent.
 
-A node can invoke `./child.wf`. The default subprocess working directory is the linked or source workfile’s parent directory when available, or the server’s working directory. The server provides its reachable endpoint to subprocesses through `WORKFORCE_URL` so the child CLI connects to the same server. The child runs in its own detached workspace and returns its terminal exit code. The server observes that code as the parent node’s subprocess result.
+A node can invoke `./child.wf`. The default subprocess working directory is the linked or source workfile’s parent directory when available, or the server’s working directory. The server provides its reachable endpoint to subprocesses through `WORKFORCE_URL` so the child CLI connects to the same server and resolves paths from its own invocation directory. The child runs in its own detached workspace and returns its terminal exit code. The server observes that code as the parent node’s subprocess result.
 
 ## 5. Scheduler and dependency semantics
 
@@ -256,6 +259,7 @@ Space commands manage individual workspace contents and state.
 | `--until n1 n2` | Select the listed nodes and their ancestors. |
 | `--from n1 n2` | Select the listed nodes and their descendants. |
 | `--wrapper '<template>'` | Apply an outer wrapper template to the new execution. |
+| `--NAME VALUE` or `--NAME=VALUE` | Set an uppercase workflow parameter for the run. |
 | `-o <path>` | Write the executable output workfile for a direct invocation. |
 | `wf space stop [--space WORKSPACE] [--nodes n1 n2 \| --group g1]` | Cancel queued work and stop running nodes in scope. With no filter, target the whole workspace. `--node` is an alias for `--nodes`. |
 
@@ -267,7 +271,7 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 
 | Command | Behavior |
 | --- | --- |
-| `wf wrapper cat` / `wf wrapper edit TEMPLATE` | View or update the graph wrapper. |
+| `wf wrapper ls`, `add ID TEMPLATE`, `edit ID TEMPLATE`, `rm ID` | Manage named wrapper templates. |
 | `wf node add COMMAND [--id ID] [--after NODE_ID] [-x X] [-y Y]` | Add a node and print its ID. `--after` adds a blocking edge and defaults to a horizontal offset of 100. |
 | `wf node ls` | List nodes and IDs. |
 | `wf node status [NODE_ID ...]` | Show node status, incident edges, and latest results. Print a single JSON object for one explicit ID, or a `nodes` collection otherwise. |
@@ -298,7 +302,7 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 | `r` | Run the selected subgraph, or the whole graph when nothing is selected. |
 | `s` | Stop running subprocesses for the selected nodes, or for the entire workspace when nothing is selected. |
 | `d` | Delete selected nodes. |
-| `w` | Edit the graph wrapper. |
+| `w` | Open the Wrappers editor. |
 | `e` | Edit the selected node. |
 | `c` | Set selected nodes to `idle`, or all nodes when none are selected. |
 | `o` | Open `.wf` files referenced in the selected node’s command. |

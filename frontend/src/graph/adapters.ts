@@ -69,6 +69,7 @@ export function adaptBackendGraph(data: BackendNodeLinkGraph): {
           status: node.status ?? '',
           stdout: node.stdout,
           stderr: node.stderr,
+          wrapperChain: node.wrapper_chain,
           log: node.log
         }
       };

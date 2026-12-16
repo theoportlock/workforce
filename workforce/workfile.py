@@ -11,7 +11,6 @@ import networkx as nx
 import yaml
 
 SHEBANG = "#!/usr/bin/env workforce"
-DEFAULT_WRAPPER = 'bash -c "{}"'
 NODE_STATES = {"idle", "ready", "run", "running", "ran", "fail"}
 EDGE_TYPES = {"blocking", "non-blocking"}
 RESULT_FIELDS = ("errcode", "stdout", "stderr", "log")
@@ -70,6 +69,55 @@ def coordinates(x, y):
     raise WorkfileError("Coordinates must be finite numbers")
 
 
+def wrapper_template(value, field="Wrapper template"):
+    if not isinstance(value, str) or "\0" in value or value.count("{}") != 1:
+        raise WorkfileError(f"{field} must be a string containing exactly one literal {{}} and no NUL")
+    return value
+
+
+def configuration(graph, wrappers, groups):
+    definitions = {
+        identifier(key, "Wrapper ID"): wrapper_template(value, f"Wrapper {key}")
+        for key, value in _mapping(wrappers, "wrappers").items()
+    }
+    if not isinstance(groups, list):
+        raise WorkfileError("groups must be an ordered list of records with id, nodes, and wrappers")
+    records = []
+    seen = set()
+    for value in groups:
+        record = _mapping(value, "Group")
+        group_id = identifier(record.get("id"), "Group ID")
+        if group_id in seen:
+            raise WorkfileError(f"Duplicate group ID: {group_id}")
+        seen.add(group_id)
+        group = {"id": group_id}
+        if group_id == "all":
+            if "nodes" in record:
+                raise WorkfileError("Group all must omit nodes")
+        else:
+            members = record.get("nodes")
+            if not isinstance(members, list) or any(
+                not isinstance(member, str) or member not in graph for member in members
+            ):
+                raise WorkfileError(f"Group {group_id} must list existing node IDs")
+            if len(set(members)) != len(members):
+                raise WorkfileError(f"Group {group_id} has duplicate node IDs")
+            group["nodes"] = list(members)
+        assignments = record.get("wrappers", [])
+        if not isinstance(assignments, list):
+            raise WorkfileError(f"Group {group_id} wrappers must be a list")
+        for key in assignments:
+            if not isinstance(key, str) or key not in definitions:
+                raise WorkfileError(f"Group {group_id} references unknown wrapper: {key}")
+        group["wrappers"] = list(assignments)
+        records.append(group)
+    return {"wrappers": definitions, "groups": records}
+
+
+def group_members(graph, group):
+    return graph.nodes if group["id"] == "all" else group["nodes"]
+
+
 def load(path):
     path = Path(path)
     contents = path.read_text(encoding="utf-8")
@@ -82,9 +130,7 @@ def load(path):
     data = _mapping(data, "Workfile")
     graph = nx.DiGraph(name=identifier(data.get("name", path.stem), "Workfile name"))
     if "wrapper" in data:
-        if not isinstance(data["wrapper"], str):
-            raise WorkfileError("Wrapper must be a string")
-        graph.graph["wrapper"] = data["wrapper"]
+        raise WorkfileError("Replace wrapper with a named template in wrappers and assign it through groups")
     for node_id, attrs in _mapping(data.get("nodes", {}), "nodes").items():
         identifier(node_id, "Node ID")
         attrs = _mapping(attrs, f"Node {node_id}")
@@ -122,15 +168,7 @@ def load(path):
             raise WorkfileError(f"Invalid type for edge {edge_id}")
         graph.add_edge(source, target, id=edge_id, edge_type=edge_type)
 
-    groups = {}
-    for group_id, members in _mapping(data.get("groups", {}), "groups").items():
-        identifier(group_id, "Group ID")
-        if not isinstance(members, list) or any(
-            not isinstance(member, str) or member not in graph for member in members
-        ):
-            raise WorkfileError(f"Group {group_id} must list existing node IDs")
-        groups[group_id] = tuple(dict.fromkeys(members))
-    graph.graph["groups"] = groups
+    graph.graph.update(configuration(graph, data.get("wrappers", {}), data.get("groups", [])))
     return graph
 
 
@@ -138,7 +176,8 @@ def save(graph, path, *, overwrite=True, executable=False, require_existing=Fals
     path = Path(path)
     data = {"name": graph.graph.get("name") or path.stem}
     if "wrapper" in graph.graph:
-        data["wrapper"] = graph.graph["wrapper"]
+        raise WorkfileError("Replace wrapper with a named template in wrappers and assign it through groups")
+    data.update(configuration(graph, graph.graph.get("wrappers", {}), graph.graph.get("groups", [])))
     data["nodes"] = {}
     for node_id, attrs in graph.nodes.items():
         x, y = coordinates(attrs.get("x", 0), attrs.get("y", 0))
@@ -155,9 +194,6 @@ def save(graph, path, *, overwrite=True, executable=False, require_existing=Fals
             "source": source, "target": target, "type": attrs.get("edge_type", "blocking")
         }
         for source, target, attrs in graph.edges(data=True)
-    }
-    data["groups"] = {
-        group: list(nodes) for group, nodes in graph.graph.get("groups", {}).items()
     }
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
@@ -200,9 +236,11 @@ def convert_graphml(source, destination):
     if not legacy.is_directed():
         raise WorkfileError("Workforce requires a directed graph")
     graph = nx.DiGraph(name=legacy.graph.get("name") or Path(destination).stem)
-    wrapper = legacy.graph.get("wrapper")
-    if wrapper:
-        graph.graph["wrapper"] = wrapper if "{}" in wrapper else wrapper + " {}"
+    if "wrapper" in legacy.graph or "wrapper" in legacy.graph.get("graph_default", {}):
+        raise WorkfileError(
+            "Remove the GraphML wrapper before converting, then rewrite it as a named {} template "
+            "in wrappers and assign it to the all group"
+        )
     for node_id, attrs in legacy.nodes(data=True):
         status = attrs.get("status") or "idle"
         if status not in NODE_STATES:

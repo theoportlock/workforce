@@ -12,14 +12,18 @@ def test_selected_nodes_share_one_subprocess_and_get_independent_results(workflo
          "B": 'echo B >> executions; printf "B:%s" "$PARAM"',
          "C": 'printf "C:%s" "$PARAM"'},
         [("A", "B"), ("B", "C")],
-        wrapper="printf old:; {}",
+        wrappers={"old": "printf old:; bash -c {}", "new": "printf unused:; bash -c {}"},
+        groups=[{"id": "all", "wrappers": ["old"]}, {"id": "changed", "nodes": [], "wrappers": ["new"]}],
     )
     first = graph.subscribe()
     assert graph.run(first, nodes=["A", "B"], environment={"PARAM": "first"}).status_code == 202
     wait_for(lambda: graph.status("A") == "running")
     assert graph.status("B") == "ready"
 
-    assert graph.edit("edit-wrapper", wrapper="printf new:; {}").status_code == 200
+    assert graph.edit("edit-node-command", node_id="B", command='echo B >> executions; printf "edited:%s" "$PARAM"').status_code == 200
+    assert graph.client.put(graph.url + "/wrappers/new", json={"template": "printf new:; bash -c {}"}).status_code == 200
+    assert graph.client.patch(graph.url + "/groups/all", json={"wrappers": []}).status_code == 200
+    assert graph.client.patch(graph.url + "/groups/changed", json={"node_ids": ["B", "C"]}).status_code == 200
     second = graph.subscribe()
     assert graph.run(second, nodes=["B", "C"], environment={"PARAM": "second"}).status_code == 202
     assert graph.status("C") == "ready"
@@ -27,9 +31,14 @@ def test_selected_nodes_share_one_subprocess_and_get_independent_results(workflo
 
     assert first.result()["ok"]
     assert second.result()["ok"]
-    assert {node: item["stdout"] for node, item in output(first).items()} == {"A": "old:A:first", "B": "old:B:first"}
-    assert {node: item["stdout"] for node, item in output(second).items()} == {"B": "old:B:first", "C": "new:C:second"}
+    assert {node: item["stdout"] for node, item in output(first).items()} == {"A": "old:A:first", "B": "new:edited:first"}
+    assert {node: item["stdout"] for node, item in output(second).items()} == {"B": "new:edited:first", "C": "new:C:second"}
     assert (graph.path.parent / "executions").read_text() == "B\n"
+    assert graph.edit("edit-status", element_type="node", element_id="B", value="idle").status_code == 200
+    fresh = graph.subscribe()
+    assert graph.run(fresh, nodes=["B"], environment={"PARAM": "fresh"}).status_code == 202
+    assert fresh.result()["ok"]
+    assert output(fresh)["B"]["stdout"] == "new:edited:fresh"
 
 
 def test_disjoint_selections_do_not_enable_edge(workflow):
@@ -51,7 +60,7 @@ printf "%s" "\$not_expanded" >&2"""
     graph = workflow({"A": command})
     runner = graph.subscribe()
     value = "a ' b\n\"c & d"
-    assert graph.run(runner, wrapper='export SIGNAL="$PARAM"; {}', environment={"PARAM": value}).status_code == 202
+    assert graph.run(runner, wrapper='export SIGNAL="$PARAM"; bash -c {}', environment={"PARAM": value}).status_code == 202
     assert runner.result()["ok"]
     assert output(runner)["A"]["stdout"] == value
     assert output(runner)["A"]["stderr"] == "$not_expanded"
@@ -103,7 +112,7 @@ def test_overlapping_selection_applies_deferred_entry_points(workflow):
 
 
 def test_stop_group_and_disconnect_use_server_processes(workflow):
-    graph = workflow({"A": "sleep 30", "B": gate("done")}, groups={"one": ["A"]})
+    graph = workflow({"A": "sleep 30", "B": gate("done")}, groups=[{"id": "one", "nodes": ["A"]}])
     runner = graph.subscribe()
     assert graph.run(runner).status_code == 202
     wait_for(lambda: graph.status("A") == graph.status("B") == "running")
@@ -178,7 +187,7 @@ def test_selections_expand_ancestors_descendants_or_groups(workflow):
     ]:
         graph = workflow(
             {node: f"echo {node}" for node in "ABCD"},
-            [("A", "B"), ("B", "C")], groups={"middle": ["B"]}, name=suffix,
+            [("A", "B"), ("B", "C")], groups=[{"id": "middle", "nodes": ["B"]}], name=suffix,
         )
         runner = graph.subscribe()
         assert graph.run(runner, **selection).status_code == 202
@@ -232,3 +241,47 @@ def test_detached_rechecks_symlink_destination_and_reports_write_failure(workflo
     assert result["ok"] is False
     assert "Output workfile must differ" in result["error"]
     assert graph.path.read_bytes() == before
+
+
+def test_saved_layers_and_outer_pipefail_propagate_failure(workflow):
+    graph = workflow(
+        {"A": r"""printf '%s\n' "a \"quote\" and $PARAM" 'single $dollar {braces}'
+exit 7"""},
+        wrappers={
+            "inner": """printf 'inner\n'; bash -c {}""",
+            "outer": """printf 'outer\n'; bash -c {}""",
+        },
+        groups=[
+            {"id": "specific", "nodes": ["A"], "wrappers": ["inner", "inner"]},
+            {"id": "all", "wrappers": ["outer"]},
+        ],
+    )
+    runner = graph.subscribe()
+    assert graph.run(
+        runner,
+        group="all",
+        environment={"PARAM": "'quoted'"},
+        wrapper="set -o pipefail; bash -c {} 2>&1 | tail -n 4",
+    ).status_code == 202
+    assert not runner.result()["ok"]
+    result = output(runner)["A"]
+    assert result["errcode"] == 7
+    assert result["stdout"] == 'inner\ninner\na "quote" and \'quoted\'\nsingle $dollar {braces}\n'
+
+
+def test_invalid_run_wrapper_does_not_enroll_nodes(workflow):
+    graph = workflow({"A": "echo A"})
+    runner = graph.subscribe()
+    assert graph.run(runner, wrapper="bash -c {q}").status_code == 400
+    assert graph.status("A") == "idle"
+
+
+def test_forced_run_uses_saved_wrappers(workflow):
+    graph = workflow(
+        {"A": {"status": "ran", "command": "echo node"}},
+        wrappers={"shell": "printf forced:; bash -c {}"},
+        groups=[{"id": "all", "wrappers": ["shell"]}],
+    )
+    assert graph.edit("edit-status", element_type="node", element_id="A", value="run").status_code == 200
+    wait_for(lambda: graph.status("A") == "ran")
+    assert graph.ctx.snapshot().nodes["A"]["stdout"] == "forced:node\n"

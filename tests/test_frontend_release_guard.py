@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from workforce.web.launcher import frontend_file
@@ -33,3 +34,11 @@ def test_frontend_entrypoint_contains_executable_bundle_code():
 
     manifest_path = Path("workforce/web/static/assets/manifest.json")
     assert manifest_path.exists(), "Missing frontend assets manifest"
+
+
+def test_packaged_bundle_contains_wrapper_and_group_editors():
+    assets = Path("workforce/web/static/assets")
+    entry = json.loads((assets / "manifest.json").read_text())["entry"]["js"]
+    bundle = (assets.parent / entry).read_text()
+    for text in ("Wrappers for next run", "Save group", "Save wrapper", "/group-order"):
+        assert text in bundle

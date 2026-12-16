@@ -118,11 +118,9 @@ def workflow(tmp_path):
     app, io = get_app()
     instances = []
 
-    def make(nodes, edges=(), *, wrapper=None, groups=None, name="workflow"):
+    def make(nodes, edges=(), *, wrappers=None, groups=None, name="workflow"):
         path = tmp_path / f"{name}.wf"
-        graph = nx.DiGraph(groups=groups or {})
-        if wrapper is not None:
-            graph.graph["wrapper"] = wrapper
+        graph = nx.DiGraph(wrappers=wrappers or {}, groups=groups or [])
         for node, value in nodes.items():
             attrs = {"command": value} if isinstance(value, str) else value
             graph.add_node(node, **attrs)

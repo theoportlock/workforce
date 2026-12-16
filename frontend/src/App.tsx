@@ -11,6 +11,7 @@ import ReactFlow, {
   MarkerType,
   MiniMap,
   Node,
+  NodeChange,
   NodeProps,
   OnConnectStart,
   Position,
@@ -25,8 +26,9 @@ import ReactFlow, {
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { adaptBackendGraph, nodeDimensionsForLabel, statusColorMap } from './graph/adapters';
-import { BackendNodeLinkGraph, WorkflowNodeData, WorkforceStatus } from './graph/types';
+import { BackendNodeLinkGraph, WorkflowGroup, WorkflowNodeData, WorkforceStatus } from './graph/types';
 import { RightPanel } from './components/RightPanel';
+import { GroupEditor, WrapperEditor } from './components/ConfigurationEditor';
 import { CanvasContextMenu, ContextMenuItem } from './components/CanvasContextMenu';
 import { WorkspacesIndex } from './components/WorkspacesIndex';
 import { connectWorkspaceSocket, SocketLike } from './runtime/socketClient';
@@ -123,7 +125,7 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       return (await response.json()) as T;
     }
 
-    const fallbackEndpoints: Record<string, { path: string; httpMethod?: 'GET' | 'POST' | 'DELETE' }> = {
+    const fallbackEndpoints: Record<string, { path: string; httpMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' }> = {
       addNode: { path: '/add-node' },
       removeNode: { path: '/remove-node' },
       openNodeWorkfiles: { path: '/open-node-workfiles' },
@@ -135,7 +137,9 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       editEdgeType: { path: '/edit-edge-type' },
       updateStatus: { path: '/edit-status' },
       updateStatuses: { path: '/edit-statuses' },
-      updateWrapper: { path: '/edit-wrapper' },
+      addWrapper: { path: '/wrappers' },
+      updateWrapper: { path: `/wrappers/${encodeURIComponent(String(params.wrapper_id))}`, httpMethod: 'PUT' },
+      removeWrapper: { path: `/wrappers/${encodeURIComponent(String(params.wrapper_id))}`, httpMethod: 'DELETE' },
       runWorkflow: { path: '/run' },
       stopRuns: { path: '/stop' },
       saveWorkflowAs: { path: '/save-as' },
@@ -143,6 +147,8 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       clientDisconnect: { path: '/client-disconnect' },
       getNodeLog: { path: `/get-node-log/${encodeURIComponent(String(params.node_id ?? ''))}`, httpMethod: 'GET' },
       addGroup: { path: '/groups' },
+      updateGroup: { path: `/groups/${encodeURIComponent(String(params.group_id))}`, httpMethod: 'PATCH' },
+      reorderGroups: { path: '/group-order', httpMethod: 'PUT' },
       removeGroup: { path: `/groups/${encodeURIComponent(String(params.group_id))}`, httpMethod: 'DELETE' },
       getClients: { path: '/clients', httpMethod: 'GET' },
       listWorkspaces: { path: '/workspaces', httpMethod: 'GET' }
@@ -535,10 +541,9 @@ function AppContent() {
   const [currentPath, setCurrentPath] = useState<string | undefined>();
   const [selectedNodeLog, setSelectedNodeLog] = useState<string>();
   const [isSelectedNodeLogLoading, setIsSelectedNodeLogLoading] = useState(false);
-  const [wrapper, setWrapper] = useState<string>('{}');
-  const [isEditingWrapper, setIsEditingWrapper] = useState(false);
-  const [draftWrapper, setDraftWrapper] = useState('{}');
-  const [groups, setGroups] = useState<Record<string, string[]>>({});
+  const [wrappers, setWrappers] = useState<Record<string, string>>({});
+  const [editor, setEditor] = useState<'wrappers' | 'groups' | null>(null);
+  const [groups, setGroups] = useState<WorkflowGroup[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
   const runSockets = useRef(new Set<SocketLike>());
   const { screenToFlowPosition } = useReactFlow();
@@ -565,16 +570,14 @@ function AppContent() {
 
   const refreshGraph = useCallback(async () => {
     try {
-      const graph = await bridgeCall<BackendNodeLinkGraph & { graph?: { wrapper?: string } }>('getGraph');
+      const graph = await bridgeCall<BackendNodeLinkGraph>('getGraph');
       const adapted = adaptBackendGraph(graph);
       setNodes((existing) => {
         const selected = new Set(existing.filter((node) => node.selected).map((node) => node.id));
         return adapted.nodes.map((node) => ({ ...node, selected: selected.has(node.id) }));
       });
       setEdges(adapted.edges);
-      if (graph.graph?.wrapper) {
-        setWrapper(graph.graph.wrapper);
-      }
+      if (graph.graph?.wrappers) setWrappers(graph.graph.wrappers);
       if (graph.graph?.groups) setGroups(graph.graph.groups);
     } catch {
       // Ignore bridge fetch in dev mode; seeded graph remains visible.
@@ -591,6 +594,27 @@ function AppContent() {
     },
     []
   );
+
+  const selectedGroupRecord = groups.find((group) => group.id === selectedGroup);
+  useEffect(() => {
+    if (!selectedGroup) return;
+    if (!selectedGroupRecord) {
+      setSelectedGroup('');
+      return;
+    }
+    const members = new Set(selectedGroup === 'all' ? nodes.map((node) => node.id) : selectedGroupRecord.nodes);
+    if (nodes.some((node) => Boolean(node.selected) !== members.has(node.id))) {
+      setNodes((current) => current.map((node) => ({ ...node, selected: members.has(node.id) })));
+    }
+    setSelectedNodeIds((current) => (
+      current.length === members.size && current.every((id) => members.has(id)) ? current : [...members]
+    ));
+  }, [nodes, selectedGroup, selectedGroupRecord, setNodes]);
+
+  const handleCanvasNodesChange = useCallback((changes: NodeChange[]) => {
+    if (changes.some((change) => change.type === 'select')) setSelectedGroup('');
+    onNodesChange(changes);
+  }, [onNodesChange]);
 
   const selectedNode = useMemo(
     () => nodes.find((node) => node.id === selectedNodeIds[0]),
@@ -785,6 +809,7 @@ function AppContent() {
     if (rightDragEndedAt !== null && Date.now() - rightDragEndedAt < 500) {
       return;
     }
+    setSelectedGroup('');
     setSelectedNodeIds([node.id]);
     setContextMenu({ x: event.clientX, y: event.clientY, nodeId: node.id });
   }, []);
@@ -807,6 +832,7 @@ function AppContent() {
 
   const onNodeDragStart = useCallback((_: MouseEvent, node: Node<WorkflowNodeData>) => {
     dragStartPositionsRef.current[node.id] = { x: node.position.x, y: node.position.y };
+    setSelectedGroup('');
     setSelectedNodeIds([node.id]);
   }, []);
 
@@ -839,7 +865,7 @@ function AppContent() {
   const applyGraphUpdate = useCallback(
     (payload: GraphUpdatePayload) => {
       if (payload.link_status) setLinkStatus(payload.link_status);
-      if (payload.graph?.wrapper !== undefined) setWrapper(payload.graph.wrapper);
+      if (payload.graph?.wrappers) setWrappers(payload.graph.wrappers);
       if (payload.graph?.groups) setGroups(payload.graph.groups);
       payload.nodes?.forEach((node) => {
         if (typeof node.x !== 'undefined' && typeof node.y !== 'undefined') {
@@ -931,13 +957,13 @@ function AppContent() {
   const handleStopRuns = useCallback(async () => {
     try {
       await opQueueRef.current.flush();
-      const selection = selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
+      const selection = selectedGroup ? { group: selectedGroup } : selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
       const result = await bridgeCall<{ killed: number; errors: string[] }>('stopRuns', selection);
       setStatusMessage(result.errors.length ? result.errors.join(', ') : `Stopped ${result.killed} subprocesses.`);
     } catch (error) {
       setStatusMessage(`Stop failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
-  }, [selectedNodeIds]);
+  }, [selectedGroup, selectedNodeIds]);
 
   const handleRunWorkflow = useCallback(async () => {
     let subscription: SocketLike | undefined;
@@ -957,7 +983,7 @@ function AppContent() {
         });
       });
       setStatusMessage('Execution requested.');
-      const selection = selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
+      const selection = selectedGroup ? { group: selectedGroup } : selectedNodeIds.length ? { nodes: selectedNodeIds } : {};
       await bridgeCall('runWorkflow', { ...selection, socketio_sid: subscription.id });
     } catch (error) {
       if (subscription) {
@@ -966,22 +992,12 @@ function AppContent() {
       }
       setStatusMessage(`Run failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
-  }, [refreshGraph, selectedNodeIds]);
+  }, [refreshGraph, selectedGroup, selectedNodeIds]);
 
-  const handleUpdateWrapper = useCallback(async () => {
-    if (draftWrapper === wrapper) {
-      setIsEditingWrapper(false);
-      return;
-    }
-    try {
-      await bridgeCall('updateWrapper', { wrapper: draftWrapper });
-      setWrapper(draftWrapper);
-      setIsEditingWrapper(false);
-      setStatusMessage('Wrapper updated successfully.');
-    } catch (error) {
-      setStatusMessage(`Wrapper update failed: ${error instanceof Error ? error.message : 'unknown error'}`);
-    }
-  }, [draftWrapper, wrapper]);
+  const saveConfiguration = useCallback(async (method: string, params: Record<string, unknown>) => {
+    await bridgeCall(method, params);
+    await refreshGraph();
+  }, [refreshGraph]);
 
   const handleClearStatus = useCallback(async () => {
     const nodeIds = selectedNodeIds.length ? selectedNodeIds : nodes.map((node) => node.id);
@@ -998,7 +1014,7 @@ function AppContent() {
   }, [nodes, selectedNodeIds]);
 
   useEffect(() => {
-    if (isHomeView || isEditingWrapper) return;
+    if (isHomeView || editor) return;
 
     const shortcuts = new Map([
       ['r', handleRunWorkflow],
@@ -1020,7 +1036,7 @@ function AppContent() {
 
     window.addEventListener('keydown', onWorkspaceShortcut);
     return () => window.removeEventListener('keydown', onWorkspaceShortcut);
-  }, [handleClearStatus, handleRunWorkflow, handleStopRuns, isHomeView, isEditingWrapper]);
+  }, [handleClearStatus, handleRunWorkflow, handleStopRuns, isHomeView, editor]);
 
   const handleOpenNodeWorkfiles = useCallback(async () => {
     if (!selectedNodeIds[0]) return;
@@ -1063,6 +1079,7 @@ function AppContent() {
     (nodeId: string) => {
       editRequestCounterRef.current += 1;
       const editRequestId = editRequestCounterRef.current;
+      setSelectedGroup('');
       setSelectedNodeIds([nodeId]);
       setNodes((existing) =>
         existing.map((node) =>
@@ -1154,7 +1171,7 @@ function AppContent() {
         label: 'Add node',
         onSelect: () => handleAddNodeAtPosition(cursorFlowPosRef.current)
       },
-      { id: 'clear-selection', label: 'Clear selection', onSelect: () => setSelectedNodeIds([]) }
+      { id: 'clear-selection', label: 'Clear selection', onSelect: () => { setSelectedGroup(''); setSelectedNodeIds([]); } }
     ];
   }, [contextMenu, edges, handleAddNodeAtPosition, nodes, selectedNodeIds, setEdges, setNodes]);
 
@@ -1201,33 +1218,17 @@ function AppContent() {
               value={selectedGroup}
               onChange={(event) => {
                 const group = event.target.value;
-                const members = new Set(groups[group] ?? []);
                 setSelectedGroup(group);
-                setSelectedNodeIds([...members]);
-                setNodes((existing) => existing.map((node) => ({ ...node, selected: members.has(node.id) })));
+                if (!group) {
+                  setSelectedNodeIds([]);
+                  setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+                }
               }}
             >
-              <option value="">Groups</option>
-              {Object.keys(groups).sort().map((group) => <option key={group}>{group}</option>)}
+              <option value="">Select group</option>
+              {groups.map((group) => <option key={group.id}>{group.id}</option>)}
             </select>
-            <button
-              disabled={!selectedNodeIds.length}
-              onClick={() => {
-                const name = window.prompt('Group name')?.trim();
-                if (name) void bridgeCall('addGroup', { group_id: name, node_ids: selectedNodeIds })
-                  .catch((error: Error) => setStatusMessage(error.message));
-              }}
-            >
-              Add group
-            </button>
-            <button
-              disabled={!selectedGroup || !(selectedGroup in groups)}
-              onClick={() => void bridgeCall('removeGroup', { group_id: selectedGroup })
-                .then(() => setSelectedGroup(''))
-                .catch((error: Error) => setStatusMessage(error.message))}
-            >
-              Remove group
-            </button>
+            <button className="canvas-editor-button" onClick={() => setEditor('groups')}>Groups</button>
             <button
               onClick={() => void handleRunWorkflow()}
               title="Run selected nodes or the whole workspace (R)"
@@ -1279,24 +1280,7 @@ function AppContent() {
             >
               Clear
             </button>
-            <button
-              onClick={() => {
-                setDraftWrapper(wrapper);
-                setIsEditingWrapper(true);
-              }}
-              style={{
-                background: '#334155',
-                border: 'none',
-                color: '#e2e8f0',
-                cursor: 'pointer',
-                padding: '4px 12px',
-                borderRadius: 4,
-                fontSize: 13,
-                fontFamily: 'inherit'
-              }}
-            >
-              Wrapper
-            </button>
+            <button className="canvas-editor-button" onClick={() => setEditor('wrappers')}>Wrappers</button>
           </div>
 
 
@@ -1328,7 +1312,7 @@ function AppContent() {
           <ReactFlow
             nodes={nodes}
             edges={edges}
-            onNodesChange={onNodesChange}
+            onNodesChange={handleCanvasNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onConnectStart={onConnectStart}
@@ -1339,13 +1323,13 @@ function AppContent() {
             onNodeDragStop={onNodeDragStop}
             onSelectionDragStart={onSelectionDragStart}
             onSelectionDragStop={onSelectionDragStop}
-            onNodeClick={(_, node) => setSelectedNodeIds([node.id])}
+            onNodeClick={(_, node) => { setSelectedGroup(''); setSelectedNodeIds([node.id]); }}
             onNodeDoubleClick={(event, node) => {
               event.stopPropagation();
               startInlineEditingNode(node.id);
             }}
             nodeDragThreshold={0}
-            onPaneClick={() => setSelectedNodeIds([])}
+            onPaneClick={() => { setSelectedGroup(''); setSelectedNodeIds([]); }}
             onNodeContextMenu={onNodeContextMenu}
             onEdgeContextMenu={onEdgeContextMenu}
             onPaneContextMenu={onPaneContextMenu}
@@ -1365,8 +1349,7 @@ function AppContent() {
                   break;
                 case 'w':
                   event.preventDefault();
-                  setDraftWrapper(wrapper);
-                  setIsEditingWrapper(true);
+                  setEditor('wrappers');
                   break;
                 case 'e':
                   if (selectedNodeIds[0]) startInlineEditingNode(selectedNodeIds[0]);
@@ -1405,87 +1388,13 @@ function AppContent() {
       </main>
 
        {contextMenu && <CanvasContextMenu x={contextMenu.x} y={contextMenu.y} items={menuItems} onClose={() => setContextMenu(null)} />}
-       {isEditingWrapper && (
-         <div
-           style={{
-             position: 'fixed',
-             top: 0,
-             left: 0,
-             right: 0,
-             bottom: 0,
-             background: 'rgba(0,0,0,0.7)',
-             display: 'flex',
-             alignItems: 'center',
-             justifyContent: 'center',
-             zIndex: 2000
-           }}
-         >
-           <div
-             style={{
-               background: '#1e293b',
-               padding: '20px',
-               borderRadius: 8,
-               border: '1px solid #334155',
-               color: '#e2e8f0',
-               width: '600px',
-               maxWidth: '90vw',
-	       boxSizing: 'border-box',
-               display: 'flex',
-               flexDirection: 'column',
-               gap: 16
-             }}
-           >
-             <h3 style={{ margin: 0 }}>Edit Graph Wrapper</h3>
-             <textarea
-               value={draftWrapper}
-               onChange={(e) => setDraftWrapper(e.target.value)}
-               style={{
-                 width: '100%',
-		 boxSizing: 'border-box',
-                 height: '300px',
-                 background: '#0f172a',
-                 color: '#e2e8f0',
-                 border: '1px solid #334155',
-                 borderRadius: 4,
-                 padding: 10,
-                 fontFamily: 'monospace',
-                 fontSize: 13,
-                 resize: 'vertical'
-               }}
-             />
-             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-               <button
-                 onClick={() => setIsEditingWrapper(false)}
-                 style={{
-                   background: 'transparent',
-                   border: '1px solid #334155',
-                   color: '#94a3b8',
-                   cursor: 'pointer',
-                   padding: '6px 12px',
-                   borderRadius: 4,
-                   fontSize: 13
-                 }}
-               >
-                 Close
-               </button>
-               <button
-                 onClick={() => void handleUpdateWrapper()}
-                 style={{
-                   background: '#3b82f6',
-                   border: 'none',
-                   color: 'white',
-                   cursor: 'pointer',
-                   padding: '6px 12px',
-                   borderRadius: 4,
-                   fontSize: 13
-                 }}
-               >
-                 Update
-               </button>
-             </div>
-           </div>
-         </div>
-       )}
+      {editor === 'wrappers' && (
+        <WrapperEditor wrappers={wrappers} saveEdit={saveConfiguration} close={() => setEditor(null)} />
+      )}
+      {editor === 'groups' && (
+        <GroupEditor wrappers={wrappers} groups={groups} nodes={nodes.map((node) => ({ id: node.id, label: node.data.label }))}
+          selectedNodes={selectedNodeIds} selectedGroup={selectedGroup} saveEdit={saveConfiguration} close={() => setEditor(null)} />
+      )}
      </div>
    );
  }

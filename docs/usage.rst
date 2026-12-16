@@ -89,12 +89,14 @@ Use ``-o`` to save its results in a separate YAML workfile.
 
 .. code-block:: bash
 
-   DATA=inputs.tsv ./Workfile.wf -o results.wf
-   workforce ./Workfile.wf --wrapper 'cd /work && {}'
+   ./Workfile.wf --DATA inputs.tsv -o results.wf
+   workforce ./Workfile.wf --wrapper 'cd /work && bash -c {}'
 
 YAML workfiles can be reviewed and edited as text. Use ``workforce convert
 legacy.graphml Workfile.wf`` to migrate an existing GraphML file. The converter
-creates a new executable file and preserves the input.
+creates a new executable file and preserves the input. For GraphML with a
+wrapper, convert a copy with that attribute removed, then add a named template
+under ``wrappers`` and assign it to the ``all`` group.
 
 Editing a linked workspace
 --------------------------
@@ -102,7 +104,7 @@ Editing a linked workspace
 Double-click the canvas to add a node, double-click a node to edit its command,
 and drag between handles to connect nodes. Press ``r`` to run or ``s`` to stop
 selected nodes. With no selection, they target the whole workspace. Press
-``w`` to edit the wrapper or ``c`` to set the selected nodes to idle. With no
+``w`` to open the Wrappers editor or ``c`` to set the selected nodes to idle. With no
 selection, ``c`` resets every node. CLI operations use the same workspace.
 
 .. code-block:: bash

@@ -3,6 +3,13 @@
 STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
 NODE_IDS = {"type": "array", "items": STRING}
+WRAPPERS = {"type": "object", "additionalProperties": STRING}
+GROUP = {"type": "object", "required": ["id", "wrappers"], "properties": {
+    "id": STRING, "nodes": NODE_IDS, "wrappers": NODE_IDS,
+}}
+CHAIN = {"type": "array", "items": {"type": "object", "required": ["group_id", "wrapper_id"], "properties": {
+    "group_id": STRING, "wrapper_id": STRING,
+}}}
 EDGE_TYPE = {"enum": ["blocking", "non-blocking"]}
 SELECTION = {"nodes": NODE_IDS, "group": STRING}
 RUN = {
@@ -195,7 +202,7 @@ WORKSPACE_API = {
 }
 
 for suffix, summary in {
-    "get-graph": "Get the current graph and wrapper",
+    "get-graph": "Get the current graph and saved wrapper chains",
     "list-nodes": "List workspace nodes",
     "list-edges": "List workspace edges",
     "groups": "List groups and the edges between their nodes",
@@ -238,8 +245,8 @@ for suffix, summary, properties in (
     ("add-edge", "Create a dependency", {"source": STRING, "target": STRING, "edge_type": EDGE_TYPE}),
     ("edit-edge-type", "Change a dependency type", {"edge_id": STRING, "edge_type": EDGE_TYPE}),
     ("remove-edge", "Remove a dependency", {"edge_id": STRING}),
-    ("edit-wrapper", "Set the graph wrapper", {"wrapper": {"type": ["string", "null"]}}),
-    ("groups", "Create a group", {"group_id": STRING, "node_ids": NODE_IDS}),
+    ("wrappers", "Create a named wrapper", {"wrapper_id": STRING, "template": STRING}),
+    ("groups", "Create a group", {"group_id": STRING, "node_ids": NODE_IDS, "wrappers": NODE_IDS}),
     ("open-node-workfiles", "Open workfiles named in selected node commands", {"node_id": STRING, "node_ids": NODE_IDS}),
 ):
     route = WORKSPACE_API["paths"].setdefault(
@@ -262,3 +269,49 @@ WORKSPACE_API["paths"]["/workspace/{workspace}/groups/{group_id}"] = {
         "200": response("Group removed"), "404": response("Group or workspace not found", ERROR),
     }},
 }
+
+
+def configuration_operation(summary, properties=None, required=()):
+    operation = {"summary": summary, "responses": {
+        "200": response("Request completed"),
+        "400": response("Invalid input", ERROR),
+        "404": response("Workspace or graph element not found", ERROR),
+        "409": response("Configuration conflict", ERROR),
+    }}
+    if properties is not None:
+        operation["requestBody"] = body(properties, required)
+    return operation
+
+
+paths = WORKSPACE_API["paths"]
+paths["/workspace/{workspace}/wrappers"]["post"]["requestBody"] = body(
+    {"wrapper_id": STRING, "template": STRING}, ("wrapper_id", "template"),
+)
+paths["/workspace/{workspace}/wrappers/{wrapper_id}"] = {
+    "parameters": [WORKSPACE_PATH, {"in": "path", "name": "wrapper_id", "required": True, "schema": STRING}],
+    "put": configuration_operation("Update a named wrapper", {"template": STRING}, ("template",)),
+    "delete": configuration_operation("Remove an unreferenced wrapper"),
+}
+paths["/workspace/{workspace}/groups/{group_id}"]["patch"] = configuration_operation(
+    "Change group membership or ordered wrapper assignments", {"node_ids": NODE_IDS, "wrappers": NODE_IDS},
+)
+paths["/workspace/{workspace}/group-order"] = {
+    "parameters": [WORKSPACE_PATH],
+    "put": configuration_operation("Set group execution order", {"group_ids": NODE_IDS}, ("group_ids",)),
+}
+paths["/workspace/{workspace}/get-graph"]["get"]["responses"]["200"] = response("Current graph", {
+    "type": "object", "properties": {
+        "graph": {"type": "object", "properties": {
+            "wrappers": WRAPPERS, "groups": {"type": "array", "items": GROUP},
+        }},
+        "nodes": {"type": "array", "items": {"type": "object", "properties": {
+            "id": STRING, "wrapper_chain": CHAIN,
+        }}},
+        "links": {"type": "array"},
+    },
+})
+paths["/workspace/{workspace}/groups"]["get"]["responses"]["200"] = response("Groups in execution order", {
+    "type": "object", "properties": {"groups": {"type": "array", "items": {
+        **GROUP, "properties": {**GROUP["properties"], "edges": NODE_IDS},
+    }}},
+})

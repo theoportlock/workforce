@@ -1,3 +1,11 @@
+export type WrapperChainEntry = { group_id: string; wrapper_id: string };
+
+export interface WorkflowGroup {
+  id: string;
+  nodes?: string[];
+  wrappers: string[];
+}
+
 export type WorkforceStatus = '' | 'idle' | 'ready' | 'run' | 'running' | 'ran' | 'fail';
 
 export interface BackendGraphNode {
@@ -8,6 +16,7 @@ export interface BackendGraphNode {
   y?: string | number;
   status?: WorkforceStatus;
   command?: string;
+  wrapper_chain?: WrapperChainEntry[];
   stdout?: string;
   stderr?: string;
   log?: string;
@@ -26,8 +35,8 @@ export interface BackendNodeLinkGraph {
   links: BackendGraphLink[];
   link_status?: "unlinked" | "linked" | "broken";
   graph?: {
-    wrapper?: string;
-    groups?: Record<string, string[]>;
+    wrappers?: Record<string, string>;
+    groups?: WorkflowGroup[];
   };
 }
 
@@ -38,5 +47,6 @@ export interface WorkflowNodeData {
   stdout?: string;
   stderr?: string;
   log?: string;
+  wrapperChain?: WrapperChainEntry[];
   editRequestId?: number;
 }

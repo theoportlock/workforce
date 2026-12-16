@@ -5,7 +5,7 @@ from workforce import workfile
 def test_save_as_preserves_state_and_linked_id(workflow, tmp_path):
     graph = workflow(
         {"A": {"command": "echo A", "status": "ran", "errcode": 0}, "B": "echo B"}, [("A", "B")],
-        wrapper="{}", groups={"both": ["A", "B"]},
+        wrappers={"shell": "bash -c {}"}, groups=[{"id": "both", "nodes": ["A", "B"], "wrappers": ["shell"]}],
     )
     destination = tmp_path / "saved.wf"
     response = graph.edit("save-as", new_path=str(destination))
@@ -15,8 +15,8 @@ def test_save_as_preserves_state_and_linked_id(workflow, tmp_path):
     saved = workfile.load(destination)
     assert saved.nodes["A"]["errcode"] == 0
     assert saved.nodes["B"]["status"] == "idle"
-    assert saved.graph["groups"] == {"both": ("A", "B")}
-    assert saved.graph["wrapper"] == "{}"
+    assert saved.graph["groups"] == [{"id": "both", "nodes": ["A", "B"], "wrappers": ["shell"]}]
+    assert saved.graph["wrappers"] == {"shell": "bash -c {}"}
 
 
 def test_save_as_while_running_relinks_future_execution_writes(workflow, tmp_path):

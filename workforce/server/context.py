@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from workforce import workfile
@@ -54,7 +55,8 @@ class ServerContext:
     def snapshot(self):
         with self.state_lock:
             graph = self.cached_graph.copy()
-            graph.graph["groups"] = graph.graph.get("groups", {}).copy()
+            graph.graph["groups"] = deepcopy(graph.graph.get("groups", []))
+            graph.graph["wrappers"] = graph.graph.get("wrappers", {}).copy()
             return graph
 
     def link_status(self):
@@ -170,7 +172,10 @@ class ServerContext:
         if event == "position":
             positions = args[0]
             nodes = {position.get("node_id") for position in positions if isinstance(position.get("node_id"), str)}
-            data = {"nodes": [node for node in serialize_graph_lightweight(graph)["nodes"] if node["id"] in nodes]}
+            data = {"nodes": [
+                {"id": node, "x": graph.nodes[node]["x"], "y": graph.nodes[node]["y"]}
+                for node in graph if node in nodes
+            ]}
         else:
             data = serialize_graph_lightweight(graph, self.scheduler.ready_edges)
         self.events.emit(Event("GRAPH_UPDATED", {**data, "op": event, "link_status": self.link_status()}))

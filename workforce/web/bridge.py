@@ -97,7 +97,9 @@ class WebBridge:
             "updateStatus": self._update_status,
             "updateStatuses": self._update_statuses,
             "removeNodeLogs": self._remove_node_logs,
+            "addWrapper": self._add_wrapper,
             "updateWrapper": self._update_wrapper,
+            "removeWrapper": self._remove_wrapper,
             "runWorkflow": self._run_workflow,
             "getNodeLog": self._get_node_log,
             "saveWorkflowAs": self._save_workflow_as,
@@ -107,6 +109,8 @@ class WebBridge:
             "stopRuns": self._stop_runs,
             "getClients": self._get_clients,
             "addGroup": self._add_group,
+            "updateGroup": self._update_group,
+            "reorderGroups": self._reorder_groups,
             "removeGroup": self._remove_group,
             "openNodeWorkfiles": self._open_node_workfiles,
         }
@@ -168,13 +172,37 @@ class WebBridge:
         return _post(self.workspace_url, "/remove-node-logs", params)
 
     def _add_group(self, params: dict[str, Any]) -> dict[str, Any]:
-        return _post(self.workspace_url, "/groups", params)
+        return self._configuration_request("/groups", "POST", params)
+
+    def _configuration_request(self, path, method, params=None):
+        data = json.dumps(params).encode() if params is not None else None
+        request = urllib.request.Request(
+            self.workspace_url + path, data=data, method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            details = error.read()
+            try:
+                message = json.loads(details).get("error")
+            except ValueError:
+                message = None
+            raise BridgeProtocolError(message or str(error)) from error
+
+    def _update_group(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_params("updateGroup", params, "group_id")
+        group = urllib.parse.quote(str(params["group_id"]), safe="")
+        return self._configuration_request(f"/groups/{group}", "PATCH", params)
 
     def _remove_group(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_params("removeGroup", params, "group_id")
         group = urllib.parse.quote(str(params["group_id"]), safe="")
-        with urllib.request.urlopen(urllib.request.Request(f"{self.workspace_url}/groups/{group}", method="DELETE")) as response:
-            return json.load(response)
+        return self._configuration_request(f"/groups/{group}", "DELETE")
+
+    def _reorder_groups(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._configuration_request("/group-order", "PUT", params)
 
     def _open_node_workfiles(self, params: dict[str, Any]) -> dict[str, Any]:
         return _post(self.workspace_url, "/open-node-workfiles", params)
@@ -227,9 +255,18 @@ class WebBridge:
             )
         return _post(self.workspace_url, "/edit-statuses", {"updates": normalized_updates})
 
+    def _add_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._configuration_request("/wrappers", "POST", params)
+
     def _update_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("updateWrapper", params, "wrapper")
-        return _post(self.workspace_url, "/edit-wrapper", params)
+        self._require_params("updateWrapper", params, "wrapper_id", "template")
+        wrapper = urllib.parse.quote(str(params["wrapper_id"]), safe="")
+        return self._configuration_request(f"/wrappers/{wrapper}", "PUT", params)
+
+    def _remove_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_params("removeWrapper", params, "wrapper_id")
+        wrapper = urllib.parse.quote(str(params["wrapper_id"]), safe="")
+        return self._configuration_request(f"/wrappers/{wrapper}", "DELETE")
 
     def _run_workflow(self, params: dict[str, Any]) -> dict[str, Any]:
         wrapper = params.get("wrapper")
