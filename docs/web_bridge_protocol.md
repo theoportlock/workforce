@@ -82,14 +82,21 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `getGraph` → `GET /workspace/<id>/get-graph`
 - `getWorkspaceInfo` → `GET /workspace/<id>/info`
 - `updateWorkspaceInfo` → `PATCH /workspace/<id>/info`. Accepts `name` and `help` and returns both fields plus the current `workspace_id` and `url`. Connected clients receive the result in a `workspace_info` Socket.IO event.
+- `clientConnect` → `POST /workspace/<id>/client-connect`
+- `clientDisconnect` → `POST /workspace/<id>/client-disconnect`
+- `getClients` → `GET /workspace/<id>/clients`
 - `addNode` → `POST /workspace/<id>/add-node`
 - `removeNode` → `POST /workspace/<id>/remove-node`
 - `addEdge` → `POST /workspace/<id>/add-edge`
 - `removeEdge` → `POST /workspace/<id>/remove-edge`
+- `editEdgeType` → `POST /workspace/<id>/edit-edge-type`
 - `updateNodePosition` → `POST /workspace/<id>/edit-node-position`
 - `updateNodePositions` → `POST /workspace/<id>/edit-node-positions`
 - `updateNodeLabel` → `POST /workspace/<id>/edit-node-label`
 - `updateNodeCommand` → `POST /workspace/<id>/edit-node-command`
+- `updateStatus` → `POST /workspace/<id>/edit-status`
+- `updateStatuses` → `POST /workspace/<id>/edit-statuses`
+- `removeNodeLogs` → `POST /workspace/<id>/remove-node-logs`
 - `addWrapper` → `POST /workspace/<id>/wrappers`
 - `updateWrapper` → `PUT /workspace/<id>/wrappers/<wrapper_id>`
 - `removeWrapper` → `DELETE /workspace/<id>/wrappers/<wrapper_id>`

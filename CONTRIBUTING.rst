@@ -20,46 +20,37 @@ Getting Started
 
    .. code-block:: bash
 
-      python3 -m venv venv
-      source venv/bin/activate
+      python3 -m venv .venv
+      source .venv/bin/activate
 
 4. Install the package in editable mode with development dependencies:
 
    .. code-block:: bash
 
-      pip install -e .[dev]
-
-   If you don’t have `[dev]` extras set up yet, install manually:
-
-   .. code-block:: bash
-
-      pip install -r requirements.txt
-      pip install -r requirements-dev.txt  # optional
+      python -m pip install -e '.[dev]'
 
 Reporting Issues
 ----------------
 
 If you encounter a bug or have a feature request:
 
-- Search the existing [issues](https://github.com/theoportlock/workforce/issues)
-- If it doesn’t exist, create a new issue and provide:
-  - A minimal reproducible example (if applicable)
-  - Error message or traceback
-  - Operating system and Python version
+- Search the existing `issues <https://github.com/theoportlock/workforce/issues>`_.
+- When opening a new issue, include a minimal example, the error message or
+  traceback, and your operating system and Python version.
 
 Making Changes
 --------------
 
-- Follow PEP8 via `flake8` or `ruff`.
+- Run ``ruff check workforce tests`` to check Python code.
 - Add or update tests for new functionality.
-- Document new features clearly in `README.rst` or appropriate docs.
+- Document new features in ``README.rst`` or the relevant guide.
 - Use clear commit messages.
 - Test your changes locally.
 
 Running Tests
 -------------
 
-This project uses `pytest`. To run tests:
+Run the test suite with pytest.
 
 .. code-block:: bash
 
@@ -89,14 +80,15 @@ files with frontend changes so the Python package works without Node.js.
 Documentation
 -------------
 
-Documentation lives in the `docs/` folder and uses Sphinx. To build locally:
+Install the package as above, then build the Sphinx documentation from the
+repository root.
 
 .. code-block:: bash
 
-   cd docs
-   make html
+   python -m pip install -r docs/requirements.txt
+   python -m sphinx -b html -W docs docs/_build/html
 
-Open `_build/html/index.html` in your browser to preview.
+Open ``docs/_build/html/index.html`` in your browser to preview.
 
 Submitting a Pull Request
 -------------------------

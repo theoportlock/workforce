@@ -1,51 +1,26 @@
-.. highlight:: shell
-
 ============
 Installation
 ============
 
-
 Stable release
 --------------
 
-To install workforce, run this command in your terminal:
+Workforce requires Python 3.10 or later and Bash on the machine that runs the
+server. The package includes the browser editor and its built assets.
 
-.. code-block:: console
+.. code-block:: bash
 
-    $ pip install workforce
-
-This is the preferred method to install workforce, as it will always install the most recent stable release.
-
-If you don't have `pip`_ installed, this `Python installation guide`_ can guide
-you through the process.
-
-.. _pip: https://pip.pypa.io
-.. _Python installation guide: http://docs.python-guide.org/en/latest/starting/installation/
-
+   python -m pip install workforce
+   wf --version
 
 From sources
 ------------
 
-The sources for workforce can be downloaded from the `Github repo`_.
+.. code-block:: bash
 
-You can either clone the public repository:
+   git clone https://github.com/theoportlock/workforce.git
+   cd workforce
+   python -m pip install .
 
-.. code-block:: console
-
-    $ git clone git://github.com/theoportlock/workforce
-
-Or download the `tarball`_:
-
-.. code-block:: console
-
-    $ curl -OJL https://github.com/theoportlock/workforce/tarball/master
-
-Once you have a copy of the source, you can install it with:
-
-.. code-block:: console
-
-    $ pip install .
-
-
-.. _Github repo: https://github.com/theoportlock/workforce
-.. _tarball: https://github.com/theoportlock/workforce/tarball/master
+See :doc:`contributing` for development setup and frontend builds, or follow
+:ref:`tutorial` to create your first workflow.

@@ -1,5 +1,9 @@
 # Workforce Browser Workflow Editor Plan (React Flow)
 
+This is the original browser editor design plan. See the [usage guide](usage.rst)
+for current editor behavior and the [architecture specification](../spec.md)
+for implementation details.
+
 This plan defines a browser-based node–edge workflow editor for Workforce that mirrors the Tkinter workflow UX and uses the existing Python execution model.
 
 ## Scope Update

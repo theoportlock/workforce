@@ -256,7 +256,7 @@ Space commands manage individual workspace contents and state.
 
 | Command or option | Behavior |
 | --- | --- |
-| `wf space run [--space WORKSPACE]` | Run a linked workspace. Alias `wf run`. |
+| `wf space run [WORKSPACE]` | Run a linked workspace by ID, path, or URL. Accepts `--space WORKSPACE` in place of the positional argument. Alias `wf run`. |
 | `wf WORKSPACE_ID` | Run a registered workspace. Use `wf run --space WORKSPACE_ID` for an ID that resembles a path or command. |
 | `./workfile.wf` or `wf ./workfile.wf` | Run a temporary detached workspace created from the workfile. |
 | `--nodes n1 n2` | Select exactly these nodes. |
@@ -311,8 +311,8 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 | `e` | Edit the selected node. |
 | `c` | Set selected nodes to `idle`, or all nodes when none are selected. |
 | `o` | Open `.wf` files referenced in the selected node’s command. |
-| Click a group | Select its nodes. Planned. |
-| Assign selected nodes to a group | Add them to a named group. Planned. |
+| Click a group in **Groups** | Select its nodes and use the group for run and stop actions. |
+| Edit a group in **Groups** | Change its node membership and ordered wrapper assignments. |
 | Log shortcut | View a node’s PID, exit code, stdout, and stderr. |
 
 ## 11. Architectural constraints

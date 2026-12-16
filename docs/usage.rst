@@ -26,9 +26,10 @@ interface. Every client that can reach that interface can edit and execute
 workflows under the server account.
 
 Workspace arguments accept a workfile path, an ID printed by ``server load``, or
-a workspace URL. Paths resolve from the invocation directory on the selected
-server's filesystem. The server canonicalizes each linked path. A linked
-workspace gets that canonical path as its ID unless you supply ``--name``.
+a workspace URL. The server canonicalizes paths on its filesystem. On
+registration, the explicit ``--name`` takes precedence over the workfile's
+``name``. An unnamed workfile gets a path-derived ID. Use ``wf server ls`` to
+find registered IDs and URLs.
 
 The default endpoint is ``http://127.0.0.1:5049``. Select another endpoint
 with ``--server-url``, ``WORKFORCE_URL``, or its legacy alias
@@ -85,6 +86,17 @@ intersection. Use ``space stop --space analysis --group quality`` to cancel
 queued work and stop running nodes in a group. The CLI prints node output and
 exits with the result of its selection.
 
+For a remote run, use the remote server URL and a workspace it hosts.
+
+.. code-block:: bash
+
+   wf --server-url http://server.example:5049 space run analysis -o results.wf
+
+Relative input workfile paths for run commands resolve from the directory
+where you invoke the CLI for loopback connections, and from the server's
+working directory for remote connections. Pass uppercase workflow variables
+with ``--NAME VALUE`` or ``--NAME=VALUE`` to override exported values.
+
 Use ``-o`` to save a run's results in a separate YAML workfile on the server.
 Relative output paths resolve from the server's working directory, including
 with a loopback connection. Workspace runs also persist state to their linked
@@ -96,10 +108,13 @@ execution state.
    ./Workfile.wf --DATA inputs.tsv -o results.wf
    workforce ./Workfile.wf --wrapper $'cd /work && (\n{}\n)'
 
-YAML workfiles can be reviewed and edited as text. An optional ``name`` sets
+YAML workfiles can be reviewed and edited as text before loading. An optional ``name`` sets
 the workspace ID, and optional multiline ``help`` appears in
 ``workforce ./Workfile.wf --help`` and ``./Workfile.wf --help``. Edit either field
 with the browser's **Info** button or with ``workforce space info``.
+
+To migrate a legacy GraphML workflow, use
+``wf convert old.graphml ./Workfile.wf`` before loading the new workfile.
 
 A direct run can take a different ID with ``--name ID``. A named run fails
 if its ID is already loaded. Leave a workfile unnamed to run concurrent
@@ -123,3 +138,9 @@ selection, ``c`` resets every node. CLI operations use the same workspace.
    wf node status second --space analysis
    wf node edit status first second --to idle --space analysis
    wf node reset --space analysis
+
+Use **Groups** in the editor to edit group membership and select a group
+for running or stopping. Use **Wrappers** to define reusable Bash templates
+and assign them to groups in the **Groups** editor. Every literal ``{}``
+in a template receives the inner command. CLI runs can use ``--wrapper``
+to add an outer template for that run.

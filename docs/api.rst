@@ -31,12 +31,7 @@ Editing
    :undoc-members:
    :show-inheritance:
 
-.. automodule:: workforce.edit.cli
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. automodule:: workforce.edit.client
+.. automodule:: workforce.workfile
    :members:
    :undoc-members:
    :show-inheritance:
@@ -49,7 +44,7 @@ Running
    :undoc-members:
    :show-inheritance:
 
-.. automodule:: workforce.run.cli
+.. automodule:: workforce.__main__
    :members:
    :undoc-members:
    :show-inheritance:
@@ -68,6 +63,11 @@ Server
    :show-inheritance:
 
 .. automodule:: workforce.server.routes
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: workforce.server.workspaces
    :members:
    :undoc-members:
    :show-inheritance:

@@ -17,7 +17,7 @@ Create a YAML workfile and open it in the editor.
    workforce space new ./Workfile.wf
    workforce open ./Workfile.wf
 
-In the worksession page, double-click empty canvas space and add these commands
+In the workspace editor, double-click empty canvas space and add these commands
 as nodes:
 
 .. code-block:: bash
@@ -56,7 +56,8 @@ Create a loop
 Workforce graphs can contain loops. For example, add a node that increments a
 counter and connect a non-blocking edge back to a prior node using
 Shift-right-drag. A non-blocking loop can re-trigger that node after each
-completion. Use ``workforce space stop`` when the loop has produced enough results. A nonzero
+completion. Use ``workforce space stop --space ./Workfile.wf`` when the loop has
+produced enough results. A nonzero
 exit from a node also stops that branch.
 
 Blocking edges still express prerequisites: a target waits for all incoming

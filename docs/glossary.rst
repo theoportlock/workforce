@@ -9,11 +9,12 @@ Workfile
 
 A YAML file containing a Workforce graph.
 
-Worksession
-~~~~~~~~~~~
+Workspace
+~~~~~~~~~
 
-A workfile loaded into the Workforce server. A worksession is the target of CLI
-and web-editor operations.
+A graph and its execution state on a Workforce server. A linked workspace
+saves changes to a workfile. A direct workfile run uses a temporary detached
+workspace.
 
 .. _blocking-edge:
 
@@ -51,9 +52,9 @@ target is scheduled.
 Node status
 ~~~~~~~~~~~
 
-Nodes normally move through ``""`` → ``run`` → ``running`` → ``ran``. A
-running node that fails moves to ``fail``; a failed node may be moved back to
-``run`` for another attempt.
+Nodes normally move through ``idle``, ``ready``, ``run``, ``running``, and
+``ran``. A running node that fails moves to ``fail``. A subsequent run can
+retry failed nodes.
 
 Loop
 ~~~~
