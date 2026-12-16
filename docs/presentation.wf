@@ -61,7 +61,7 @@ nodes:
       y: 196.0
     status: idle
   ee90834a-e9f2-468b-9c07-2f8f9eae2f1b:
-    command: graphml
+    command: YAML workfile
     pos:
       x: 1992.0
       y: 84.81818181818184

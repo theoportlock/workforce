@@ -191,10 +191,12 @@ def get_or_create_context(
 
 def destroy_context(workspace_id: str, *, expected=None):
     """Close the worker and remove this registration, even if the ID is later reused."""
-    ctx = get_context(workspace_id)
-    if ctx is None or (expected is not None and ctx is not expected):
+    ctx = expected if expected is not None else get_context(workspace_id)
+    if ctx is None:
         return
     with ctx.state_lock, ctx.submission_lock, _contexts_lock:
+        if expected is not None:
+            workspace_id = ctx.workspace_id
         if _contexts.get(workspace_id) is not ctx:
             return
         ctx.closing = True
@@ -203,7 +205,7 @@ def destroy_context(workspace_id: str, *, expected=None):
                 process.stop()
             except OSError:
                 log.warning("Could not stop process for %s", ctx.workspace_id, exc_info=True)
-        ctx.socketio.close_room(f"ws:{workspace_id}", namespace="/")
+        ctx.socketio.close_room(f"ws:{ctx.subscription_id}", namespace="/")
         del _contexts[workspace_id]
         ctx.mod_queue.put(None)
         ctx.output_queue.put(None)

@@ -20,8 +20,9 @@ def test_bare_workfile_submits_detached_source_and_output(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PARAM", "a ' \nb")
     monkeypatch.setenv("ignored", "lowercase")
-    assert cli.main(["workflow.wf", "-o", "out.wf", "--from", "A", "B", "--until", "C", "D"]) == 1
+    assert cli.main(["workflow.wf", "--name", "direct", "-o", "out.wf", "--from", "A", "B", "--until", "C", "D"]) == 1
     payload = calls[0]
+    assert payload["name"] == "direct"
     assert payload["source"] == str(tmp_path / "workflow.wf")
     assert payload["output"] == str(tmp_path / "out.wf")
     assert payload["from"] == ["A", "B"]
@@ -54,13 +55,21 @@ def test_bare_registered_id_runs_through_shared_resolver(monkeypatch):
     assert runs == ["http://server:5049/workspace/~c2FtcGxl", ["first"]]
 
 
-def test_bare_help_has_no_side_effects(monkeypatch, capsys):
+def test_bare_help_has_no_side_effects(tmp_path, monkeypatch, capsys):
     def unexpected(*args, **kwargs):
         pytest.fail("help should not connect to the server")
 
     monkeypatch.setattr(cli.WorkspaceClient, "request", unexpected)
     assert cli.main([]) == 0
-    assert "usage:" in capsys.readouterr().out
+    general_help = capsys.readouterr().out
+    assert "usage:" in general_help and "convert" not in general_help
+    path = tmp_path / "analysis.wf"
+    path.write_text("help: |\n  Workflow details.\n    Indented example.\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as result:
+        cli.main([str(path), "--help"])
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "Workflow details.\n  Indented example." in help_text and "--name ID" in help_text
 
 
 def test_remote_flags_preserve_server_paths_and_override_exported_values(tmp_path, monkeypatch):

@@ -129,7 +129,7 @@ export async function connectWorkspaceSocket(
     };
     const timer = window.setTimeout(() => fail(new Error('Workspace subscription timed out')), 10000);
     socket.on('connect', () => {
-      socket.emit('join_room', { room: `ws:${workspaceId}`, kind }, (accepted) => {
+      socket.emit('join_room', { room: `ws:${getLaunchContext().workspaceId}`, kind }, (accepted) => {
         clearTimeout(timer);
         socket.off('connect_error', fail);
         if (accepted) resolve(socket);

@@ -1,5 +1,6 @@
 #!/usr/bin/env workforce
-name: Workfile
+name: example
+help: Just an example help text
 wrappers:
   workdir: cd ~/workforce; bash -c '{}'
   time: |-
@@ -29,7 +30,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.007s\nuser\t0m0.005s\nsys\t0m0.003s\n"
+    stderr: "\nreal\t0m0.004s\nuser\t0m0.005s\nsys\t0m0.000s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'echo hello > hello.txt'
@@ -42,7 +43,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.007s\nuser\t0m0.000s\nsys\t0m0.007s\n"
+    stderr: "\nreal\t0m0.007s\nuser\t0m0.002s\nsys\t0m0.002s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'touch example.txt'
@@ -57,7 +58,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.007s\nuser\t0m0.003s\nsys\t0m0.003s\n"
+    stderr: "\nreal\t0m0.014s\nuser\t0m0.003s\nsys\t0m0.007s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'cat hello.txt world.txt \

@@ -53,10 +53,11 @@ wf server top [--space WORKSPACE] [--interval SECONDS]
 wf server open [WORKSPACE | --space WORKSPACE] [--name ID] # alias to wf open also
 wf space new ID [--file FILE]
 wf space save FILE [--space WORKSPACE] [--force]
+wf space info [--space WORKSPACE] [--name NAME] [--help-text TEXT]
 wf space run [--space WORKSPACE] [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION]
 wf space stop [--space WORKSPACE] [--nodes NODE_ID ... | --group GROUP_ID]
 wf space ps [--space WORKSPACE]
-wf ./WORKFILE.wf [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION] [-o FILE]
+wf ./WORKFILE.wf [--name ID] [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION] [-o FILE]
 ```
 
 - Keep `wf new`, `wf save`, and `wf run` as aliases for the corresponding `space`
@@ -66,11 +67,20 @@ wf ./WORKFILE.wf [--wrapper TEMPLATE] [--NAME VALUE ...] [SELECTION] [-o FILE]
   sets the ID when registering a workfile for the first time. For an already
   linked file, reuse the registration and report a conflicting requested name.
 - `new ID` creates an unlinked workspace. `new ID --file FILE` creates and links
-  a workfile. Keep `new ./draft.wf` as shorthand that uses the canonical path as
-  the ID. `save` writes and relinks the workspace, preserving its ID. Require
+  a workfile with the name `ID`. `new ./draft.wf` creates an unnamed workfile and
+  uses a path-derived ID. `save` writes and relinks the workspace, preserving its ID. Require
   `--force` to replace an existing file other than its currently linked file.
+- `space info` shows the workspace ID, URL, stored name, and workflow help.
+  Set the name or help with `--name` and `--help-text`. Pass `''` to clear
+  either field. Clearing a linked name restores its path-derived ID. A name
+  change takes effect immediately and fails if the destination ID is in use.
 - Linked runs use the registered workspace. `wf ./WORKFILE.wf` and executable
-  workfiles start in a fresh detached workspace. `-o FILE` saves a separate
+  workfiles start in a fresh detached workspace. Both registration and direct
+  execution choose `--name` first, then the YAML `name`. Unnamed registrations
+  use a path-derived ID, and unnamed direct runs each get a temporary ID.
+  The server rejects an ID already in use. `wf FILE --help` and `./FILE --help`
+  show the local workfile's YAML `help` alongside the command-line options.
+  `-o FILE` saves a separate
   results workfile for a detached run. `--wrapper` adds an outermost shell
   template with one or more literal `{}` placeholders. Each receives the same
   inner command verbatim. Put any shell quotes the template needs around the

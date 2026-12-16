@@ -1,0 +1,122 @@
+#!/usr/bin/env workforce
+name: example
+help: Just an example help text
+wrappers:
+  workdir: cd ~/workforce; bash -c '{}'
+  time: |-
+    time (
+    {}
+    )
+groups:
+- id: just_files
+  nodes:
+  - a8059ffe-420a-458d-8e8e-268c9c1421e8
+  - cf7bb102-eb38-442a-bbdf-6a688802514a
+  - db544d08-ecf3-4c3b-85dd-048a7a211bd8
+  wrappers:
+  - workdir
+  - time
+- id: just_a_test
+  nodes:
+  - node-1797412053705-193nl
+  wrappers:
+  - workdir
+nodes:
+  a8059ffe-420a-458d-8e8e-268c9c1421e8:
+    command: echo hello > hello.txt
+    pos:
+      x: 295.14823813849017
+      y: 64.34099830518555
+    status: ran
+    errcode: 0
+    stdout: ''
+    stderr: "\nreal\t0m0.001s\nuser\t0m0.001s\nsys\t0m0.000s\n"
+    executed_command: |-
+      time (
+      cd ~/workforce; bash -c 'echo hello > hello.txt'
+      )
+  cf7bb102-eb38-442a-bbdf-6a688802514a:
+    command: touch example.txt
+    pos:
+      x: 117.70317404398193
+      y: 163.90809638212838
+    status: ran
+    errcode: 0
+    stdout: ''
+    stderr: "\nreal\t0m0.002s\nuser\t0m0.000s\nsys\t0m0.001s\n"
+    executed_command: |-
+      time (
+      cd ~/workforce; bash -c 'touch example.txt'
+      )
+  db544d08-ecf3-4c3b-85dd-048a7a211bd8:
+    command: |-
+      cat hello.txt world.txt \
+        > example.txt
+    pos:
+      x: 452.83733006574585
+      y: 154.74021238461557
+    status: ran
+    errcode: 0
+    stdout: ''
+    stderr: "\nreal\t0m0.004s\nuser\t0m0.001s\nsys\t0m0.001s\n"
+    executed_command: |-
+      time (
+      cd ~/workforce; bash -c 'cat hello.txt world.txt \
+        > example.txt'
+      )
+  3955c2d4-4d4d-4f5b-8d95-133a2bedd081:
+    command: echo world > world.txt
+    pos:
+      x: 292.68205359418744
+      y: 244.14120049776454
+    status: ran
+    errcode: 0
+    stdout: ''
+    stderr: ''
+    executed_command: echo world > world.txt
+  node-1797369171457-8hjj1:
+    command: rm hello.txt example.txt world.txt
+    pos:
+      x: 588.6441508852001
+      y: 242.68936662995443
+    status: ran
+    errcode: 0
+    stdout: ''
+    stderr: ''
+    executed_command: rm hello.txt example.txt world.txt
+  node-1797412053705-193nl:
+    command: echo $TEXT
+    pos:
+      x: 531.7298071912455
+      y: 56.938249088066684
+    status: ran
+    errcode: 0
+    stdout: |
+      works
+    stderr: ''
+    executed_command: cd ~/workforce; bash -c 'echo $TEXT'
+edges:
+  8757fc4f-08a5-4aca-92d8-51088e9cca6e:
+    source: a8059ffe-420a-458d-8e8e-268c9c1421e8
+    target: db544d08-ecf3-4c3b-85dd-048a7a211bd8
+    type: blocking
+  3c50c989-8b9e-4dba-a1c6-831ab3af41db:
+    source: a8059ffe-420a-458d-8e8e-268c9c1421e8
+    target: node-1797412053705-193nl
+    type: blocking
+  c6713d58-2ffb-4dda-805f-3199f030aaf3:
+    source: cf7bb102-eb38-442a-bbdf-6a688802514a
+    target: 3955c2d4-4d4d-4f5b-8d95-133a2bedd081
+    type: blocking
+  d6c15a98-c006-43ee-8a91-264b0b71703f:
+    source: cf7bb102-eb38-442a-bbdf-6a688802514a
+    target: a8059ffe-420a-458d-8e8e-268c9c1421e8
+    type: blocking
+  e884518e-b23b-4db3-92c1-e95da1d14d7c:
+    source: db544d08-ecf3-4c3b-85dd-048a7a211bd8
+    target: node-1797369171457-8hjj1
+    type: blocking
+  283c8d25-9a5f-4eaf-a793-200044920a44:
+    source: 3955c2d4-4d4d-4f5b-8d95-133a2bedd081
+    target: db544d08-ecf3-4c3b-85dd-048a7a211bd8
+    type: blocking

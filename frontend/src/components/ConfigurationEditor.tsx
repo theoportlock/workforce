@@ -52,6 +52,64 @@ function useConfigurationSave(saveEdit: SaveEdit) {
   return { saving, error, setError, save };
 }
 
+export interface WorkspaceInfo {
+  name: string | null;
+  help: string;
+  workspace_id: string;
+  url: string;
+}
+
+export function WorkspaceInfoEditor({ load, saveEdit, close }: {
+  load: () => Promise<WorkspaceInfo>;
+  saveEdit: SaveEdit;
+  close: () => void;
+}) {
+  const [info, setInfo] = useState<WorkspaceInfo>();
+  const [name, setName] = useState('');
+  const [help, setHelp] = useState('');
+  const { saving, error, setError, save } = useConfigurationSave(saveEdit);
+
+  useEffect(() => {
+    let mounted = true;
+    void load().then((result) => {
+      if (!mounted) return;
+      setInfo(result);
+      setName(result.name ?? '');
+      setHelp(result.help);
+    }).catch((reason: Error) => {
+      if (mounted) setError(reason.message);
+    });
+    return () => { mounted = false; };
+  }, [load, setError]);
+
+  const changed = info && (name !== (info.name ?? '') || help !== info.help);
+  return (
+    <EditorDialog title="Info" close={close}>
+      {!info && !error && <p role="status">Loading workflow info…</p>}
+      {info && (
+        <fieldset disabled={saving}>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            if (!changed) return;
+            const updates: Record<string, unknown> = {};
+            if (name !== (info.name ?? '')) updates.name = name || null;
+            if (help !== info.help) updates.help = help;
+            void save('updateWorkspaceInfo', updates, close);
+          }}>
+            <label>Name <input value={name} onChange={(event) => setName(event.target.value)} /></label>
+            {info.workspace_id !== info.name && <small>Workspace ID {info.workspace_id}</small>}
+            <label>Help text <textarea rows={8} value={help} onChange={(event) => setHelp(event.target.value)} /></label>
+            <div className="configuration-actions">
+              <button type="submit" disabled={!changed}>Save</button>
+            </div>
+          </form>
+        </fieldset>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </EditorDialog>
+  );
+}
+
 export function WrapperEditor({ wrappers, saveEdit, close }: EditorProps) {
   const [editing, setEditing] = useState<string | null>(null);
   const [id, setId] = useState('');

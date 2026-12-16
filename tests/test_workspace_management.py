@@ -39,8 +39,8 @@ def test_registration_relink_and_browser_share_workspace(server, tmp_path):
     with app.test_client() as client:
         entry = client.post("/workspace/register", json={"path": str(alias), "reuse": False}).json
         assert entry["workspace_id"] == compute_workspace_id(str(path))
-        assert client.post("/workspace/register", json={"path": str(path), "reuse": False}).status_code == 409
-        assert client.post("/workspace/register", json={"path": str(path)}).json["url"] == entry["url"]
+        assert client.post("/workspace/register", json={"path": str(path)}).status_code == 409
+        assert client.post("/workspace/register", json={"path": str(path), "reuse": True}).json["url"] == entry["url"]
 
         url = urlsplit(entry["url"]).path
         assert url == f'/workspace/{entry["workspace_id"]}'
@@ -70,6 +70,109 @@ def test_registration_relink_and_browser_share_workspace(server, tmp_path):
         assert client.delete(url).status_code == 200
         ctx.worker_thread.join(timeout=2)
         assert not ctx.worker_thread.is_alive()
+
+
+def test_named_registration_and_direct_runs_share_one_id_namespace(server, tmp_path):
+    app, socketio = server
+    release = tmp_path / "release"
+    source = graph_file(tmp_path / "source.wf", command=gate(release))
+    duplicate = graph_file(tmp_path / "duplicate.wf")
+    for path in (source, duplicate):
+        graph = workfile.load(path)
+        graph.graph["name"] = "named workflow"
+        workfile.save(graph, path)
+
+    runner = socketio.test_client(app)
+    sid = socketio.server.manager.sid_from_eio_sid(runner.eio_sid, "/")
+    with app.test_client() as client:
+        linked = client.post("/workspace/register", json={"path": str(duplicate)})
+        assert linked.json["workspace_id"] == "named workflow"
+        linked_url = urlsplit(linked.json["url"]).path
+        assert client.post("/workspace/register", json={"path": str(source)}).status_code == 409
+        run = {"source": str(source), "socketio_sid": sid}
+        assert client.post("/workspace/detached/run", json=run).status_code == 409
+        override = client.post("/workspace/detached/run", json={**run, "name": "override"})
+        assert override.status_code == 202 and override.json["workspace_id"] == "override"
+        assert client.post("/workspace/register", json={"path": str(source), "name": "override"}).status_code == 409
+        detached_path = f"/workspace/{workspace_url_segment('override')}/info"
+        assert client.patch(detached_path, json={"help": "update"}).status_code == 409
+        assert client.delete(linked_url).status_code == 200
+
+        second_runner = socketio.test_client(app)
+        second_sid = socketio.server.manager.sid_from_eio_sid(second_runner.eio_sid, "/")
+        second_run = {**run, "socketio_sid": second_sid}
+        invalid = client.post("/workspace/detached/run", json={**second_run, "nodes": ["missing"]})
+        assert invalid.status_code == 400 and get_context("named workflow") is None
+        accepted = client.post("/workspace/detached/run", json=second_run)
+        assert accepted.status_code == 202 and accepted.json["workspace_id"] == "named workflow"
+        assert client.post("/workspace/detached/run", json=second_run).status_code == 409
+        release.touch()
+        wait_for(lambda: get_context("override") is None and get_context("named workflow") is None)
+        second_runner.disconnect()
+
+        entry = client.post("/workspace/register", json={"path": str(source), "name": "custom"})
+        assert entry.json["workspace_id"] == "custom"
+        assert workfile.load(source).name == "named workflow"
+    runner.disconnect()
+
+
+def test_workspace_info_renames_running_workspace_and_preserves_data_on_error(server, tmp_path):
+    app, socketio = server
+    release = tmp_path / "release"
+    path = graph_file(tmp_path / "working.wf", command=gate(release))
+    with app.test_client() as client:
+        entry = client.post("/workspace/register", json={"path": str(path)}).json
+        url = urlsplit(entry["url"]).path
+        ctx = get_context(entry["workspace_id"])
+        assert workfile.load(path).graph.get("name") is None
+        assert client.get(url + "/info").json == {
+            "name": None, "help": "", "workspace_id": entry["workspace_id"], "url": entry["url"],
+        }
+        assert client.post("/workspace/new", json={"name": "taken"}).status_code == 201
+        original = path.read_bytes()
+        assert client.patch(url + "/info", json={"name": "taken", "help": "rejected"}).status_code == 409
+        assert client.patch(url + "/info", json={"help": []}).status_code == 400
+        assert path.read_bytes() == original
+
+        browser = socketio.test_client(app)
+        runner = socketio.test_client(app)
+        assert browser.emit("join_room", {"room": f"ws:{ctx.workspace_id}"}, callback=True)
+        assert runner.emit("join_room", {"room": f"ws:{ctx.workspace_id}", "kind": "runner"}, callback=True)
+        sid = socketio.server.manager.sid_from_eio_sid(runner.eio_sid, "/")
+        assert client.post(url + "/run", json={"socketio_sid": sid}).status_code == 202
+
+        help_text = "First line\n  Indented second line\n"
+        result = client.patch(url + "/info", json={"name": "Renamed β", "help": help_text}).json
+        new_url = urlsplit(result["url"]).path
+        assert result["name"] == result["workspace_id"] == "Renamed β"
+        assert get_context("Renamed β") is ctx
+        assert client.get(url + "/info").status_code == 404
+        assert client.get(new_url + "/info").json == result
+        assert workfile.load(path).graph["help"] == help_text
+        ctx.output_queue.join()
+        assert any(event["name"] == "workspace_info" and event["args"] == [result]
+                   for event in browser.get_received())
+
+        release.touch()
+        wait_for(lambda: ctx.completed)
+        ctx.output_queue.join()
+        assert any(event["name"] == "run_complete" and event["args"][0]["ok"]
+                   for event in runner.get_received())
+        path.unlink()
+        assert client.patch(new_url + "/info", json={"name": "write failed"}).status_code == 400
+        assert client.get(new_url + "/info").json == result
+        assert not path.exists() and get_context("write failed") is None
+        workfile.save(ctx.snapshot(), path)
+        cleared = client.patch(new_url + "/info", json={"name": None, "help": ""}).json
+        assert cleared["workspace_id"] == entry["workspace_id"]
+        assert "name" not in workfile.load(path).graph and "help" not in workfile.load(path).graph
+        path_id = client.patch(url + "/info", json={"name": str(path)}).json
+        path_url = urlsplit(path_id["url"]).path
+        assert client.patch(path_url + "/info", json={"name": None}).status_code == 200
+        assert client.get(path_url + "/info").status_code == 404
+        assert client.get("/workspaces", query_string={"path": path}).json["workspaces"][0]["url"] == entry["url"]
+        browser.disconnect()
+        runner.disconnect()
 
 
 def test_reloaded_workfile_drops_transient_execution_state(server, tmp_path):
@@ -146,6 +249,21 @@ def cli_using_workflow(workflow, monkeypatch):
     monkeypatch.delenv("WORKFORCE_WORKSESSION", raising=False)
     monkeypatch.setattr(cli.WorkspaceClient, "request", request)
     return workflow
+
+
+def test_cli_info_reads_edits_and_surfaces_conflicts(cli_using_workflow, capsys):
+    graph = cli_using_workflow({"A": "echo A"})
+    path = str(graph.path)
+    assert cli.main(["space", "info", path, "--name", "analysis", "--help-text", "Line one\n  Line two"]) == 0
+    written = capsys.readouterr().out
+    assert "Workspace ID: analysis" in written and "Line one\n  Line two" in written
+    assert cli.main(["space", "info", "--space", "analysis"]) == 0
+    assert capsys.readouterr().out == written
+    assert cli.main(["space", "new", "taken"]) == 0
+    assert cli.main(["space", "info", "analysis", "--name", "taken"]) == 1
+    assert "Workspace ID already loaded: taken" in capsys.readouterr().err
+    assert cli.main(["space", "info", "analysis", "--name", "", "--help-text", ""]) == 0
+    assert f"Workspace ID: {compute_workspace_id(path)}" in capsys.readouterr().out
 
 
 def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(cli_using_workflow, capsys):

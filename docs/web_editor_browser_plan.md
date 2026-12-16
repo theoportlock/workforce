@@ -1,6 +1,6 @@
 # Workforce Browser Workflow Editor Plan (React Flow)
 
-This plan defines a browser-based node–edge workflow editor for Workforce that mirrors the existing Tkinter workflow UX while keeping backend execution semantics compatible with current GraphML logic.
+This plan defines a browser-based node–edge workflow editor for Workforce that mirrors the Tkinter workflow UX and uses the existing Python execution model.
 
 ## Scope Update
 
@@ -12,7 +12,7 @@ This plan defines a browser-based node–edge workflow editor for Workforce that
 
 - Use **React Flow** for graph interaction.
 - Keep desktop-like layout and interaction model (canvas + property panel + log panel + context menu).
-- Preserve existing Python execution and GraphML storage behavior.
+- Preserve existing Python execution behavior and store workflows in YAML.
 - Ship via `pip` with prebuilt frontend static assets served by Workforce backend.
 
 ## UX/Feature Requirements
@@ -23,7 +23,7 @@ This plan defines a browser-based node–edge workflow editor for Workforce that
 - Node selection and multi-select
 - Right-click context menus (canvas + node + edge)
 - Editable node properties:
-  - `command` (mapped to GraphML node `label`)
+  - `command`
 - Visual execution state indicators:
   - queued (`run`)
   - running (`running`)
@@ -45,7 +45,7 @@ Responsible for:
 ### Backend (Python)
 
 Responsible for:
-- GraphML load/save and mutation endpoints
+- YAML load/save and mutation endpoints
 - DAG scheduling/execution and multiprocessing
 - Status transitions and event emission
 - Node execution log persistence and retrieval
@@ -115,7 +115,7 @@ MVP component behavior:
   - delete node (`POST /remove-node`)
   - delete edge (`POST /remove-edge`)
 
-## JSON Schema (maps cleanly to GraphML)
+## JSON Schema
 
 ```json
 {
@@ -176,13 +176,6 @@ MVP component behavior:
 }
 ```
 
-### GraphML Mapping
-
-- `node.command` ↔ GraphML node `label`
-- `node.x`, `node.y`, `node.status` ↔ existing node attrs
-- `edge.edge_type`, `edge.status`, `edge.id` ↔ existing edge attrs
-- `graph.wrapper` ↔ GraphML graph attr `wrapper`
-
 ## Frontend ↔ Backend Event Protocol
 
 ### Command/Query channel (HTTP)
@@ -228,6 +221,6 @@ Frontend subscribes to workspace room (`ws:<workspace_id>`) and handles:
 - `test_web_static_serving.py`
   - verifies SPA index and assets are served.
 - `test_web_schema_mapping.py`
-  - verifies JSON ↔ GraphML round-trip for wrapper/nodes/edges.
+  - verifies that wrapper, node, and edge edits persist in YAML.
 - `test_web_event_protocol.py`
   - verifies event names and payload expectations from Socket.IO bridge layer.

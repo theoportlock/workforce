@@ -15,7 +15,7 @@ import requests
 from workforce import __version__, utils
 
 DEFAULT_SERVER = "http://127.0.0.1:5049"
-COMMANDS = {"open", "status", "server", "space", "run", "new", "save", "convert", "wrapper", "node", "edge", "group"}
+COMMANDS = {"open", "status", "server", "space", "run", "new", "save", "wrapper", "node", "edge", "group"}
 RETIRED_COMMANDS = {"web": "open", "edit": "the browser editor"}
 
 
@@ -93,7 +93,7 @@ def _target(args, *, defaults=True):
 def _path_like(value):
     return (
         value in ("Workfile", ".", "..")
-        or value.lower().endswith((".wf", ".graphml", ".yaml", ".yml"))
+        or value.lower().endswith((".wf", ".yaml", ".yml"))
         or "/" in value
         or "\\" in value
         or os.path.isfile(value)
@@ -243,6 +243,9 @@ def _run(args):
     direct = args.operation == "bare" and client.exact_id is None and _path_like(target)
     if args.output is not None and not direct:
         raise UsageError("-o requires direct execution of a workfile")
+    name = getattr(args, "name", None)
+    if name is not None and not direct:
+        raise UsageError("--name requires direct execution of a workfile")
     if args.operation == "bare" and not direct and client.exact_id is None:
         client.exact_id = target
     client.ensure_local_if_needed()
@@ -260,6 +263,8 @@ def _run(args):
     })
     if direct:
         payload["source"] = client.run_path(target)
+        if name is not None:
+            payload["name"] = name
         if args.output is not None:
             payload["output"] = client.run_path(args.output)
         return Runner(client).start(payload)
@@ -526,6 +531,25 @@ def _save(args):
     )
 
 
+def _info(args):
+    client = WorkspaceClient(args.server_url, _target(args))
+    workspace = client.resolve()
+    updates = {}
+    if args.name is not None:
+        updates["name"] = args.name or None
+    if args.help_text is not None:
+        updates["help"] = args.help_text
+    if updates:
+        result = client.workspace_request("PATCH", workspace, "/info", json=updates)
+    else:
+        result = client.workspace_request("GET", workspace, "/info")
+    print(f"Workspace ID: {result['workspace_id']}")
+    print(f"URL: {client.workspace_url(result)}")
+    print(f"Name: {result['name'] or '(unset)'}")
+    if result["help"]:
+        print(result["help"])
+
+
 def _interval(value):
     seconds = float(value)
     if not math.isfinite(seconds) or seconds <= 0:
@@ -569,6 +593,7 @@ def _run_arguments(parser, *, direct=False, environment_names=()):
     parser.add_argument("--wrapper", metavar="TEMPLATE")
     if direct:
         parser.add_argument("-o", "--output", metavar="WORKFILE")
+        parser.add_argument("--name", metavar="ID", help="set the workspace ID for this run")
     else:
         parser.set_defaults(output=None)
 
@@ -614,6 +639,9 @@ def _parser(environment_names=()):
     )
     stop = _workspace_arguments(command(actions, "stop", _stop, "Cancel queued work and stop running nodes"))
     _selection_arguments(stop, stop=True)
+    info = _workspace_arguments(command(actions, "info", _info, "Show or edit workflow name and help"))
+    info.add_argument("--name", metavar="NAME", help="set the workflow name, or pass an empty string to clear it")
+    info.add_argument("--help-text", metavar="TEXT", help="set the workflow help, or pass an empty string to clear it")
     for group in (commands, actions):
         _run_arguments(command(group, "run", _run, "Run a linked workspace"), environment_names=environment_names)
         new = command(group, "new", _new, "Create a workspace")
@@ -622,10 +650,6 @@ def _parser(environment_names=()):
         save = _workspace_arguments(command(group, "save", _save, "Save and relink a workspace"))
         save.add_argument("workfile")
         save.add_argument("--force", action="store_true", help="replace an existing destination workfile")
-
-    convert = command(commands, "convert", _convert, "Convert a GraphML workfile to executable YAML")
-    convert.add_argument("source")
-    convert.add_argument("destination")
 
     def subgroup(group, name, help_text):
         return group.add_parser(name, help=help_text).add_subparsers(required=True)
@@ -691,6 +715,19 @@ def _parser(environment_names=()):
     return parser
 
 
+def _print_workfile_help(path):
+    from workforce import workfile
+
+    if not os.path.isfile(path):
+        return
+    try:
+        help_text = workfile.load(path).graph.get("help")
+    except (OSError, workfile.WorkfileError, UnicodeError):
+        return
+    if help_text:
+        print(f"\n{help_text}", end="" if help_text.endswith("\n") else "\n")
+
+
 def main(argv=None):
     global_options = argparse.ArgumentParser(prog="workforce", add_help=False, allow_abbrev=False)
     global_options.add_argument("--server-url")
@@ -709,10 +746,20 @@ def main(argv=None):
         first = remaining[0]
         if first in RETIRED_COMMANDS:
             raise UsageError(f"Use {RETIRED_COMMANDS[first]} in place of '{first}'")
+        if first == "convert":
+            migration = argparse.ArgumentParser(prog="workforce convert", allow_abbrev=False)
+            migration.add_argument("source")
+            migration.add_argument("destination")
+            return _convert(migration.parse_args(remaining[1:])) or 0
         if first not in COMMANDS and not first.startswith("-"):
             bare = argparse.ArgumentParser(prog="workforce", allow_abbrev=False)
             _run_arguments(bare, direct=True, environment_names=sorted(environment_names))
-            args = bare.parse_args(remaining)
+            try:
+                args = bare.parse_args(remaining)
+            except SystemExit as error:
+                if error.code == 0:
+                    _print_workfile_help(first)
+                raise
             args.handler = _run
             args.operation = "bare"
         else:

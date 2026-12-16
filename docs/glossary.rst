@@ -7,7 +7,7 @@ Glossary
 Workfile
 ~~~~~~~~
 
-A GraphML file containing a Workforce graph.
+A YAML file containing a Workforce graph.
 
 Worksession
 ~~~~~~~~~~~

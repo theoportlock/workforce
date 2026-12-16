@@ -34,7 +34,6 @@ History
 
 * Added Tkinter GUI for visual workflow editing
 * Implemented graph-based workflow structure
-* Added GraphML file format support
 * Improved command execution with subprocess
 * Added basic multiprocessing support
 

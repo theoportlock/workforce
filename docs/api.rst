@@ -5,7 +5,7 @@ API Reference
 =============
 
 The server is authoritative for graph state. Programmatic clients must submit
-graph mutations through the server queue rather than modifying GraphML or the
+graph mutations through the server queue rather than modifying YAML or the
 in-memory graph directly. The browser and CLI share the workspace management
 operations. A running server publishes their OpenAPI description at
 ``/openapi.json``.

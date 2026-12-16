@@ -5,6 +5,7 @@ import os
 import queue
 import threading
 import time
+import uuid
 from collections import deque
 from concurrent.futures import Future
 from copy import deepcopy
@@ -38,6 +39,8 @@ class ServerContext:
     link_error: bool = False
     announced_edges: frozenset[str] = field(default_factory=frozenset)
     processed_requests: deque = field(default_factory=lambda: deque(maxlen=1000))
+    subscription_id: str = field(default_factory=lambda: uuid.uuid4().hex, init=False)
+    retired_path_ids: set[str] = field(default_factory=set, init=False)
 
     def __post_init__(self):
         self.scheduler = Scheduler(self)

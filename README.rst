@@ -59,11 +59,9 @@ The server executes both CLI and browser requests. ``--nodes`` runs the
 subgraph induced by the selected nodes. Use ``./Workfile.wf -o snapshot.wf``
 for a fresh temporary execution with a separate result workfile.
 
-Convert a legacy workfile before loading it.
-
-.. code-block:: bash
-
-   workforce convert Workfile.graphml Workfile.wf
+An optional YAML ``name`` identifies the workspace, and optional ``help`` text
+appears in ``wf FILE --help``. Edit both in the browser's **Info** dialog or
+with ``wf space info``. Use ``--name`` to choose a different ID for a direct run.
 
 Editing
 -------

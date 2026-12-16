@@ -92,11 +92,14 @@ Use ``-o`` to save its results in a separate YAML workfile.
    ./Workfile.wf --DATA inputs.tsv -o results.wf
    workforce ./Workfile.wf --wrapper $'cd /work && (\n{}\n)'
 
-YAML workfiles can be reviewed and edited as text. Use ``workforce convert
-legacy.graphml Workfile.wf`` to migrate an existing GraphML file. The converter
-creates a new executable file and preserves the input. For GraphML with a
-wrapper, convert a copy with that attribute removed, then add a named template
-under ``wrappers`` and assign it to the ``all`` group.
+YAML workfiles can be reviewed and edited as text. An optional ``name`` sets
+the workspace ID, and optional multiline ``help`` appears in
+``workforce ./Workfile.wf --help`` and ``./Workfile.wf --help``. Edit either field
+with the browser's **Info** button or with ``workforce space info``.
+
+A direct run can take a different ID with ``--name ID``. A named run fails
+if its ID is already loaded. Leave a workfile unnamed to run concurrent
+copies with independently generated temporary IDs.
 
 Editing a linked workspace
 --------------------------

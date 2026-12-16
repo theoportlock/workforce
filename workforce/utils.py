@@ -406,7 +406,7 @@ def register_workspace(server_url: str, workfile_path: str) -> dict:
     
     Retries up to 30 times with 0.5s delay (15s total) to wait for server startup.
     """
-    return _post(server_url, "/workspace/register", {"path": workfile_path}, retry_on_connect_error=True)
+    return _post(server_url, "/workspace/register", {"path": workfile_path, "reuse": True}, retry_on_connect_error=True)
 
 
 def remove_workspace(server_url: str, workspace_id: str) -> dict:

@@ -255,7 +255,7 @@ def test_open_workflow_updates_workspace_id(monkeypatch):
     def fake_post(base_url, endpoint, payload, retry_on_connect_error=False):
         assert base_url == "http://127.0.0.1:5049"
         assert endpoint == "/workspace/register"
-        assert payload == {"path": expected_path}
+        assert payload == {"path": expected_path, "reuse": True}
         return {
             "workspace_id": "ws_new",
             "url": "http://127.0.0.1:5049/workspace/ws_new",

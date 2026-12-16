@@ -66,6 +66,23 @@ def group_identifier(value):
     return value
 
 
+def info_fields(data):
+    fields = {}
+    if "name" in data:
+        fields["name"] = identifier(data["name"], "Workfile name")
+    if "help" in data:
+        if not isinstance(data["help"], str):
+            raise WorkfileError("Workfile help must be a string")
+        if data["help"]:
+            fields["help"] = data["help"]
+    try:
+        for value in fields.values():
+            value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise WorkfileError("Workfile name and help must be valid Unicode") from error
+    return fields
+
+
 def coordinates(x, y):
     try:
         result = float(x), float(y)
@@ -129,13 +146,13 @@ def load(path):
     path = Path(path)
     contents = path.read_text(encoding="utf-8")
     if contents.lstrip().startswith("<"):
-        raise WorkfileError("Convert GraphML first with 'workforce convert SOURCE DESTINATION'")
+        raise WorkfileError("Expected a YAML workfile")
     try:
         data = yaml.load(contents, Loader=WorkfileLoader)
     except yaml.YAMLError as error:
         raise WorkfileError(f"Invalid YAML: {error}") from error
     data = _mapping(data, "Workfile")
-    graph = nx.DiGraph(name=identifier(data.get("name", path.stem), "Workfile name"))
+    graph = nx.DiGraph(**info_fields(data))
     if "wrapper" in data:
         raise WorkfileError("Replace wrapper with a named template in wrappers and assign it through groups")
     for node_id, attrs in _mapping(data.get("nodes", {}), "nodes").items():
@@ -181,7 +198,7 @@ def load(path):
 
 def save(graph, path, *, overwrite=True, executable=False, require_existing=False):
     path = Path(path)
-    data = {"name": graph.graph.get("name") or path.stem}
+    data = info_fields(graph.graph)
     if "wrapper" in graph.graph:
         raise WorkfileError("Replace wrapper with a named template in wrappers and assign it through groups")
     data.update(configuration(graph, graph.graph.get("wrappers", {}), graph.graph.get("groups", [])))

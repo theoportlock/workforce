@@ -1,5 +1,5 @@
 Scope and direction
-The spec is built around GraphML and a machine-wide server. Is this the target architecture, or are you moving toward executable YAML workfiles (shebang, -o to write run state back, in-memory runs by default)? If both, does the server become optional?
+The spec is built around a machine-wide server. Are you moving toward executable YAML workfiles (shebang, -o to write run state back, in-memory runs by default)? If both, does the server become optional?
 Moving to YAML and in-memory runs. If there is an active server running then don't need to start
 
 Should ./workfile.wf run with no server at all, or does every run go through the server? If both modes exist, which components are shared (scheduler, wrapper logic) and which are server-only?
@@ -63,7 +63,7 @@ Are stdout and stderr stored in the workfile? What are the size limits, and how 
 yes. Just need to be disceplined with the outputs (such as having tail in the wrapper)
 
 Is there a schema version field and a migration policy for workfiles?
-Not yet. Possibly just a single script to convert graphml to yaml. I'm the only user right now.
+Not yet. I'm the only user right now.
 
 What is the stable, canonical serialisation, for diffing and reproducibility? Do positions live in the same file as commands?
 yes positions live in teh same file as  commands. diffs work normally as YAML.
@@ -119,7 +119,7 @@ How do you ensure a subprocess completion callback can't race with a graph mutat
 All in queues on the server.
 
 Persistence and consistency
-How often does the worker write to GraphML during a run? If every status or log chunk triggers an atomic rewrite, large graphs will be slow. Should logs be batched or stored separately?
+How often does the worker write the workfile during a run? If every status or log chunk triggers an atomic rewrite, large graphs will be slow. Should logs be batched or stored separately?
 every status triggers an atomic rewrite.
 
 What happens if someone edits the .wf file externally while the server holds it? Do you use a file watcher, mtime or hash checks, or refuse?

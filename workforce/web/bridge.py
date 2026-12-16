@@ -83,6 +83,8 @@ class WebBridge:
     def _handlers(self) -> dict[str, Any]:
         return {
             "getGraph": self._get_graph,
+            "getWorkspaceInfo": self._get_workspace_info,
+            "updateWorkspaceInfo": self._update_workspace_info,
             "clientConnect": self._client_connect,
             "clientDisconnect": self._client_disconnect,
             "addNode": self._add_node,
@@ -118,6 +120,14 @@ class WebBridge:
     def _get_graph(self, params: dict[str, Any]) -> dict[str, Any]:
         del params
         return _get_json(self.workspace_url, "/get-graph")
+
+    def _get_workspace_info(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._configuration_request("/info", "GET")
+
+    def _update_workspace_info(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._configuration_request("/info", "PATCH", params)
+        self._update_workspace_from_result(result)
+        return result
 
     def _add_node(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_params("addNode", params, "label")
@@ -303,7 +313,7 @@ class WebBridge:
         result = _post(
             self.server_url,
             "/workspace/register",
-            {"path": abs_path},
+            {"path": abs_path, "reuse": True},
         )
         self._update_workspace_from_result(result)
         return result

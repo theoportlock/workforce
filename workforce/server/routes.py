@@ -198,7 +198,7 @@ def register_routes(app):
             data.get("path") or data.get("workfile_path"),
             name=data.get("name"),
             autounload=data.get("autounload") is True,
-            reuse=data.get("reuse", True) is True,
+            reuse=data.get("reuse") is True,
         )
         result = workspaces.describe(ctx, request.host_url)
         result["path"] = result["workfile_path"]
@@ -236,6 +236,14 @@ def register_routes(app):
         with ctx.state_lock:
             data = serialize_graph_lightweight(ctx.cached_graph, ctx.scheduler.ready_edges)
             return jsonify({**data, "link_status": ctx.link_status()})
+
+    @app.get("/workspace/<workspace_id>/info")
+    def get_workspace_info(workspace_id):
+        return jsonify(workspaces.info(_workspace(), request.host_url))
+
+    @app.patch("/workspace/<workspace_id>/info")
+    def edit_workspace_info(workspace_id):
+        return jsonify(workspaces.update_info(_workspace(), _json_object(), request.host_url))
 
     def node_status(ctx, node_id):
         graph = ctx.cached_graph
@@ -587,14 +595,14 @@ def register_routes(app):
         output = data.get("output")
         endpoint = _subprocess_endpoint()
         sid = data.get("socketio_sid")
-        ctx = workspaces.detached(data.get("source"), output)
+        ctx = workspaces.detached(data.get("source"), output, name=data.get("name"))
 
         def admit():
             graph = ctx.cached_graph
             nodes = select_nodes(graph, data)
             destination = workspaces.output_path(ctx.source_path, output) if output is not None else None
             settings = _settings(ctx, data, endpoint, destination)
-            if not claim_workspace(ctx.socketio, sid, ctx.workspace_id):
+            if not claim_workspace(ctx.socketio, sid, ctx.subscription_id):
                 raise workspaces.WorkspaceError("Connect a fresh result subscription before running", 400)
             ctx.subscribers[sid] = ("runner", None)
             ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
@@ -603,7 +611,7 @@ def register_routes(app):
             workspaces.submit(ctx, admit)
         except Exception:
             if isinstance(sid, str):
-                release_workspace(ctx.socketio, sid, ctx.workspace_id)
+                release_workspace(ctx.socketio, sid, ctx.subscription_id)
             destroy_context(ctx.workspace_id, expected=ctx)
             raise
         return jsonify({"status": "accepted", "workspace_id": ctx.workspace_id}), 202

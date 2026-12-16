@@ -1,6 +1,6 @@
 # Workforce – AI Coding Agent Guide
 
-- Purpose: GraphML-backed workflow editor/runner; nodes store bash commands and statuses; server exposes REST + Socket.IO; GUI and CLI interact with single machine-wide server managing multiple workspace contexts.
+- Purpose: YAML-backed workflow editor/runner; nodes store bash commands and statuses; server exposes REST + Socket.IO; browser and CLI interact with a server managing multiple workspace contexts.
 - Primary entrypoints: wf CLI dispatches GUI/RUN/SERVER/EDIT subcommands (workforce/__main__.py); tests live in tests/ and expect pytest.
 
 ## Core architecture
@@ -10,12 +10,12 @@
 - REST API: routes in workforce/server/routes.py provide workspace-scoped graph CRUD (URLs: /workspace/{workspace_id}/...), status edits, wrapper updates, node log upload, and /run which seeds run_id and decides roots (failed nodes → otherwise 0 in-degree or selected subset roots).
 - Socket layer: workforce/server/sockets.py registers connect/subscribe and translates domain events to Socket.IO events (graph_update, node_ready, status_change, run_complete). Each workspace has dedicated Socket.IO room for event isolation.
 - Event bus + graph worker: ServerContext holds mod_queue, active_runs, active_node_run, and dedicated worker thread per workspace. start_graph_worker in workforce/server/queue.py processes queued mutations, emits EventBus events, and enforces subset-only propagation: completed nodes mark outgoing edges to_run (only if target in run set); edges reaching all-ready targets set node status to run; RUN_COMPLETE emitted when no nodes left.
-- Graph utilities: workforce/edit/graph.py loads/saves GraphML atomically (temp file + os.replace), adds/removes nodes/edges (UUIDs), edits status/position/labels/wrapper/log. All mutations serialized through server's single-threaded queue worker per workspace; no file locking needed. Graph attributes: node.label command, node.status "", run, running, ran, fail; edge.status "", to_run; graph.wrapper command template.
+- Graph utilities: `workforce/workfile.py` saves YAML atomically. `workforce/edit/graph.py` adds and removes nodes and edges and edits their attributes. The server serializes mutations through a queue worker per workspace.
 - Runner: workforce/run/client.py connects via Socket.IO, listens for node_ready, marks status running/ran/fail via /edit-status, sends logs via /save-node-log, wraps commands with wrapper ("{}" placeholder required for interpolation).
 - GUI: workforce/gui/app.py launches Tk-based WorkflowApp; GUI background launch spawns python -m workforce gui <url> --foreground.
 
 ## Development workflow
-- Create or open workflows: wf (opens ./Workfile), wf <file.graphml>, wf gui <path>, wf edit <subcommand> for API edits.
+- Create or open workflows with `wf space new` and `wf open`. Run a workfile directly with `wf ./file.wf`.
 - Run execution: wf run <file|url> [--nodes id1 id2] [--wrapper "docker run -it ubuntu bash -c '{}'"]. Server auto-starts if not running.
 - Server admin: wf server start/stop/ls. Server enforces singleton per machine - second start attempt logs existing server location.
 - Tests: use pytest from repo root; tests cover scheduler/resume/subset flow (tests/test_runner.py et al.) and multi-workspace isolation (tests/test_integration_multiworkspace.py).
@@ -33,7 +33,7 @@
 ## When contributing
 - **CRITICAL: Run pytest before implementing changes**: Always run `pytest` from repo root and confirm all tests pass before making any code changes. After implementation, run the full suite again to validate.
 - Prefer new tests near existing patterns in tests/test_runner.py for scheduler/run changes.
-- Keep GraphML compatibility: convert positions to strings and use uuid4 ids for nodes/edges.
+- Store numeric positions and use UUIDs for generated node and edge IDs.
 - Maintain Socket.IO event names/protocol for GUI compatibility; emit through EventBus rather than direct socket calls.
 
 ## Full details
@@ -87,10 +87,10 @@ The unified command-line interface that routes all commands:
 
 ### 4. **`workforce/edit/graph.py`** - Graph Persistence
 
-Uses NetworkX DiGraph stored as GraphML files.
+Uses NetworkX DiGraph stored as YAML workfiles.
 
 **Core Operations**:
-- `load_graph(path)`: Reads GraphML, creates empty if missing
+- `load_graph(path)`: Reads YAML, creates empty if missing
 - `save_graph(G, path)`: Atomic write using temp file + os.replace
 
 **Node Operations**:
@@ -452,7 +452,7 @@ GUI stores pan/scale in state:
 - Center-anchored zoom feels natural
 
 ### 6. **Atomic File Updates**
-GraphML writes:
+YAML writes:
 - Write to temp file
 - `os.replace()` atomically swaps
 - Prevents corruption from crashes
@@ -492,7 +492,7 @@ Servers register themselves:
 2. GUI: Calls `update_node_position()` for each selected node
 3. GUI: `POST /edit-node-position` for each
 4. Server: Enqueues `edit_node_position_in_graph()` tasks
-5. Worker: Processes queue, updates GraphML
+5. Worker: Processes the queue and updates the workfile
 6. Worker: Emits `GRAPH_UPDATED`
 7. All connected GUIs receive update via SocketIO
 

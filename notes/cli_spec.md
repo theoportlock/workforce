@@ -15,10 +15,10 @@ workspace operations, and the server executes every workflow command.
 | `./workfile.wf [<run-options>] [-o <path>]` or `workforce <workfile-path> [<run-options>] [-o <path>]` | Execute the workfile in a fresh detached workspace and leave the source file untouched. |
 
 `workforce open` and run commands can start a local server on demand. A detached
-invocation gets its own workspace even if the same source is open for editing or
-another invocation of the file is running. Bare workfile execution accepts `.wf`
-paths and other recognizable YAML workfile paths, such as `./Workfile`. Existing
-GraphML workfiles require conversion to YAML. Subcommand names take precedence
+invocation uses `--name` first, then the YAML name, or a temporary ID for an
+unnamed run. IDs must be unique on the server. Bare workfile execution accepts
+`.wf` paths and other recognizable YAML workfile paths, such as `./Workfile`.
+Subcommand names take precedence
 over bare targets, and recognizable workfile paths select detached execution.
 Use `workforce space run <workspace>` for a linked workspace identified by a file
 path, an ID that resembles a file path, or a workspace URL. A bare target that
@@ -27,8 +27,9 @@ usage error.
 
 `<workspace>` accepts a workfile path, a registered workspace ID, or a full
 workspace URL. For linked operations, resolve a file by its canonical path on
-the selected server and reuse its existing registration. The canonical path is
-the default workspace ID. `space load --name <id>` assigns an explicit ID. For
+the selected server and reuse its existing registration. `server load --name <id>`
+assigns an explicit ID. Otherwise, the declared YAML name or a path-derived ID
+identifies the workspace. For
 commands that accept a default workspace, use `WORKFORCE_WORKSPACE`, its legacy
 alias `WORKFORCE_WORKSESSION`, then `./Workfile` if present. Workspace commands
 that require a target report an error when none resolves.

@@ -53,11 +53,12 @@ The CLI uses the same REST and Socket.IO interfaces as the web editor. Run comma
 
 ### 3.1 Workfile
 
-Workfiles use YAML and the `.wf` extension. With executable permissions and the `#!/usr/bin/env workforce` shebang, a workfile can be invoked directly. A conversion script migrates existing GraphML workfiles to YAML.
+Workfiles use YAML and the `.wf` extension. With executable permissions and the `#!/usr/bin/env workforce` shebang, a workfile can be invoked directly.
 
 ```yaml
 #!/usr/bin/env workforce
 name: species_correlation
+help: Run the filter and correlate steps on the selected data.
 wrappers:
   timing: |-
     time (
@@ -82,7 +83,7 @@ groups:
     wrappers: [timing]
 ```
 
-The name defaults to the filename. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
+The optional `name` sets the workspace ID unless the client supplies an explicit name. Unnamed linked workspaces use path-derived IDs, and unnamed direct runs get temporary IDs. The server rejects IDs already in use. The optional `help` field is plain text and can span multiple lines. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
 
 ### 3.2 Nodes
 
@@ -246,8 +247,9 @@ Space commands manage individual workspace contents and state.
 
 | Command | Behavior |
 | --- | --- |
-| `wf space new ID [--file FILE]` | Create an empty workspace and optionally create and link its workfile. A path-only operand uses the canonical path as the ID. Alias `wf new`. |
+| `wf space new ID [--file FILE]` | Create an empty named workspace and optionally write and link its workfile. A path-only operand creates an unnamed workfile and uses a path-derived ID. Alias `wf new`. |
 | `wf space save FILE [--space WORKSPACE] [--force]` | Write the workfile and relink the workspace, preserving its ID. Require `--force` to replace a file other than the workspace’s current link. Alias `wf save`. |
+| `wf space info [--space WORKSPACE] [--name NAME] [--help-text TEXT]` | Read or update workflow metadata. Name changes update the workspace ID immediately. |
 | `wf space ps [--space WORKSPACE]` | List queued and running nodes in the resolved workspace. |
 
 ### Running and stopping
@@ -341,7 +343,7 @@ Distinguish a linked workfile with a broken-link indicator, a direct invocation 
 
 ## 13. Architecture exclusions
 
-- Cloud-distributed microservices, a database server, GraphML storage, and a separate runner or external execution service.
+- Cloud-distributed microservices, a database server, and a separate runner or external execution service.
 - Client-owned graph mutations or client writes to workfiles.
 - Shared mutable graph state across workspaces.
 - Run IDs, stored run objects, and dependency propagation on edges outside all active selections.

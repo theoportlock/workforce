@@ -80,6 +80,8 @@ Fields:
 The bridge maps methods to existing workspace HTTP endpoints.
 
 - `getGraph` → `GET /workspace/<id>/get-graph`
+- `getWorkspaceInfo` → `GET /workspace/<id>/info`
+- `updateWorkspaceInfo` → `PATCH /workspace/<id>/info`. Accepts `name` and `help` and returns both fields plus the current `workspace_id` and `url`. Connected clients receive the result in a `workspace_info` Socket.IO event.
 - `addNode` → `POST /workspace/<id>/add-node`
 - `removeNode` → `POST /workspace/<id>/remove-node`
 - `addEdge` → `POST /workspace/<id>/add-edge`

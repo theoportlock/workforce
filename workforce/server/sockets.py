@@ -8,11 +8,11 @@ from flask_socketio import emit
 _subscription_lock = threading.Lock()
 
 
-def claim_workspace(socketio, sid, workspace_id):
+def claim_workspace(socketio, sid, subscription_id):
     """Bind a live subscription to one workspace for its connection lifetime."""
     if not isinstance(sid, str):
         return False
-    room = f"ws:{workspace_id}"
+    room = f"ws:{subscription_id}"
     with _subscription_lock:
         if not socketio.server.manager.is_connected(sid, "/"):
             return False
@@ -26,9 +26,9 @@ def claim_workspace(socketio, sid, workspace_id):
         return True
 
 
-def release_workspace(socketio, sid, workspace_id):
+def release_workspace(socketio, sid, subscription_id):
     with _subscription_lock:
-        socketio.server.leave_room(sid, f"ws:{workspace_id}", namespace="/")
+        socketio.server.leave_room(sid, f"ws:{subscription_id}", namespace="/")
 
 
 def register_socket_handlers(socketio):
@@ -54,7 +54,9 @@ def register_socket_handlers(socketio):
         ):
             return False
         with ctx.state_lock:
-            if ctx.closing or not claim_workspace(socketio, request.sid, ctx.workspace_id):
+            if ctx.closing or ctx.workspace_id != room[3:] or not claim_workspace(
+                socketio, request.sid, ctx.subscription_id
+            ):
                 return False
             first_join = request.sid not in ctx.subscribers
             ctx.subscribers[request.sid] = (kind, None if nodes is None else set(nodes))

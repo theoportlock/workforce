@@ -28,7 +28,7 @@ import 'reactflow/dist/style.css';
 import { adaptBackendGraph, nodeDimensionsForLabel, statusColorMap } from './graph/adapters';
 import { BackendNodeLinkGraph, WorkflowGroup, WorkflowNodeData, WorkforceStatus } from './graph/types';
 import { RightPanel } from './components/RightPanel';
-import { GroupEditor, WrapperEditor } from './components/ConfigurationEditor';
+import { GroupEditor, WorkspaceInfo, WorkspaceInfoEditor, WrapperEditor } from './components/ConfigurationEditor';
 import { CanvasContextMenu, ContextMenuItem } from './components/CanvasContextMenu';
 import { WorkspacesIndex } from './components/WorkspacesIndex';
 import { connectWorkspaceSocket, SocketLike } from './runtime/socketClient';
@@ -143,6 +143,8 @@ async function bridgeCall<T = Record<string, unknown>>(method: string, params: R
       runWorkflow: { path: '/run' },
       stopRuns: { path: '/stop' },
       saveWorkflowAs: { path: '/save-as' },
+      getWorkspaceInfo: { path: '/info', httpMethod: 'GET' },
+      updateWorkspaceInfo: { path: '/info', httpMethod: 'PATCH' },
       clientConnect: { path: '/client-connect' },
       clientDisconnect: { path: '/client-disconnect' },
       getNodeLog: { path: `/get-node-log/${encodeURIComponent(String(params.node_id ?? ''))}`, httpMethod: 'GET' },
@@ -542,10 +544,11 @@ function AppContent() {
   const [selectedNodeLog, setSelectedNodeLog] = useState<string>();
   const [isSelectedNodeLogLoading, setIsSelectedNodeLogLoading] = useState(false);
   const [wrappers, setWrappers] = useState<Record<string, string>>({});
-  const [editor, setEditor] = useState<'wrappers' | 'groups' | null>(null);
+  const [editor, setEditor] = useState<'wrappers' | 'groups' | 'info' | null>(null);
   const [groups, setGroups] = useState<WorkflowGroup[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
   const runSockets = useRef(new Set<SocketLike>());
+  const workspaceInfoEvents = useRef(0);
   const { screenToFlowPosition } = useReactFlow();
   const cursorFlowPosRef = useRef<{ x: number; y: number }>({ x: 200, y: 180 });
   const dragStartPositionsRef = useRef<Record<string, { x: number; y: number }>>({});
@@ -920,6 +923,19 @@ function AppContent() {
     [setEdges, setNodes]
   );
 
+  const applyWorkspaceInfo = useCallback((info: WorkspaceInfo) => {
+    const path = new URL(info.url).pathname;
+    window.__WORKSPACE_ID__ = info.workspace_id;
+    window.__WORKSPACE_BASE_URL__ = path;
+    if (window.workforceLaunchContext) {
+      window.workforceLaunchContext.workspaceId = info.workspace_id;
+      window.workforceLaunchContext.baseUrl = path;
+    }
+    if (window.location.pathname !== path) {
+      window.history.replaceState(window.history.state, '', path + window.location.search + window.location.hash);
+    }
+  }, []);
+
   useEffect(() => {
     if (isHomeView) return;
     let mounted = true;
@@ -929,6 +945,10 @@ function AppContent() {
       subscription = socket;
       socket.on('initial_state', applyGraphUpdate);
       socket.on('graph_update', applyGraphUpdate);
+      socket.on('workspace_info', (info: WorkspaceInfo) => {
+        workspaceInfoEvents.current += 1;
+        applyWorkspaceInfo(info);
+      });
       socket.on('edge_readiness', (payload: { edges: string[] }) => {
         const ready = new Set(payload.edges);
         setEdges((existing) => existing.map((edge) => ({ ...edge, animated: ready.has(edge.id) })));
@@ -952,7 +972,7 @@ function AppContent() {
       executions.forEach((socket) => socket.disconnect());
       executions.clear();
     };
-  }, [applyGraphUpdate, isHomeView, setEdges, setNodes]);
+  }, [applyGraphUpdate, applyWorkspaceInfo, isHomeView, setEdges, setNodes]);
 
   const handleStopRuns = useCallback(async () => {
     try {
@@ -998,6 +1018,15 @@ function AppContent() {
     await bridgeCall(method, params);
     await refreshGraph();
   }, [refreshGraph]);
+
+  const loadWorkspaceInfo = useCallback(() => bridgeCall<WorkspaceInfo>('getWorkspaceInfo'), []);
+
+  const saveWorkspaceInfo = useCallback(async (method: string, params: Record<string, unknown>) => {
+    await opQueueRef.current.flush();
+    const eventsBeforeSave = workspaceInfoEvents.current;
+    const result = await bridgeCall<WorkspaceInfo>(method, params);
+    if (workspaceInfoEvents.current === eventsBeforeSave) applyWorkspaceInfo(result);
+  }, [applyWorkspaceInfo]);
 
   const handleClearStatus = useCallback(async () => {
     const nodeIds = selectedNodeIds.length ? selectedNodeIds : nodes.map((node) => node.id);
@@ -1213,6 +1242,7 @@ function AppContent() {
              Home
            </button>
             <div style={{ display: 'flex', gap: 8 }}>
+            <button className="canvas-editor-button" onClick={() => setEditor('info')}>Info</button>
             <button className="canvas-editor-button" onClick={() => setEditor('groups')}>Groups</button>
             <button
               onClick={() => void handleRunWorkflow()}
@@ -1375,6 +1405,9 @@ function AppContent() {
        {contextMenu && <CanvasContextMenu x={contextMenu.x} y={contextMenu.y} items={menuItems} onClose={() => setContextMenu(null)} />}
       {editor === 'wrappers' && (
         <WrapperEditor wrappers={wrappers} saveEdit={saveConfiguration} close={() => setEditor(null)} />
+      )}
+      {editor === 'info' && (
+        <WorkspaceInfoEditor load={loadWorkspaceInfo} saveEdit={saveWorkspaceInfo} close={() => setEditor(null)} />
       )}
       {editor === 'groups' && (
         <GroupEditor wrappers={wrappers} groups={groups} nodes={nodes.map((node) => ({ id: node.id, label: node.data.label }))}
