@@ -94,7 +94,7 @@ Each directed edge has a unique ID, source, target, and type. A blocking edge is
 
 ### 3.4 Groups
 
-Groups are an ordered list. Each ordinary group has an ID without whitespace and a list of node IDs. Groups may overlap or be empty and serve as run and stop targets. An explicitly defined `all` group omits `nodes` and includes every current node. The browser group picker selects saved membership.
+Groups are an ordered list. Each ordinary group has an ID without whitespace and a list of node IDs. Groups may overlap or be empty and serve as run and stop targets. An explicitly defined `all` group omits `nodes` and includes every current node. Choosing a group in the browser’s Groups editor selects its saved members on the canvas.
 
 ### 3.5 Wrappers and parameters
 

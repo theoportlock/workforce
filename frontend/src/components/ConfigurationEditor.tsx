@@ -118,11 +118,12 @@ function OrderButtons({ label, index, count, onMove }: {
   );
 }
 
-export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGroup, saveEdit, close }: EditorProps & {
+export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGroup, onSelectGroup, saveEdit, close }: EditorProps & {
   groups: WorkflowGroup[];
   nodes: { id: string; label: string }[];
   selectedNodes: string[];
   selectedGroup: string;
+  onSelectGroup: (groupId: string) => void;
 }) {
   const initialGroup = groups.find((group) => group.id === selectedGroup);
   const [editing, setEditing] = useState(initialGroup?.id ?? null);
@@ -135,6 +136,7 @@ export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGr
   const existing = groups.some((group) => group.id === editing);
 
   function select(group?: WorkflowGroup) {
+    if (group) onSelectGroup(group.id);
     setEditing(group?.id ?? null);
     setId(group?.id ?? '');
     setMembers(group?.nodes ?? selectedNodes);

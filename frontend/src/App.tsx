@@ -1213,21 +1213,6 @@ function AppContent() {
              Home
            </button>
             <div style={{ display: 'flex', gap: 8 }}>
-            <select
-              aria-label="Select group"
-              value={selectedGroup}
-              onChange={(event) => {
-                const group = event.target.value;
-                setSelectedGroup(group);
-                if (!group) {
-                  setSelectedNodeIds([]);
-                  setNodes((current) => current.map((node) => ({ ...node, selected: false })));
-                }
-              }}
-            >
-              <option value="">Select group</option>
-              {groups.map((group) => <option key={group.id}>{group.id}</option>)}
-            </select>
             <button className="canvas-editor-button" onClick={() => setEditor('groups')}>Groups</button>
             <button
               onClick={() => void handleRunWorkflow()}
@@ -1393,7 +1378,8 @@ function AppContent() {
       )}
       {editor === 'groups' && (
         <GroupEditor wrappers={wrappers} groups={groups} nodes={nodes.map((node) => ({ id: node.id, label: node.data.label }))}
-          selectedNodes={selectedNodeIds} selectedGroup={selectedGroup} saveEdit={saveConfiguration} close={() => setEditor(null)} />
+          selectedNodes={selectedNodeIds} selectedGroup={selectedGroup} onSelectGroup={setSelectedGroup}
+          saveEdit={saveConfiguration} close={() => setEditor(null)} />
       )}
      </div>
    );
