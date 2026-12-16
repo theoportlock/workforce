@@ -43,6 +43,7 @@ dependencies = [
 
 [project.scripts]
 workforce = "workforce.__main__:main"
+wf = "workforce.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

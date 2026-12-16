@@ -1,14 +1,14 @@
-from workforce import workfile
-
+import json
 from types import SimpleNamespace
 
-from conftest import wait_for
+from conftest import gate, wait_for
 from urllib.parse import urlsplit
 
 import networkx as nx
 import pytest
 
 from workforce import __main__ as cli
+from workforce import workfile
 from workforce.server import destroy_context, get_app, get_context, workspaces
 
 
@@ -125,16 +125,25 @@ def test_bulk_load_uses_list_directory_and_continues_after_errors(server, tmp_pa
     assert get_context(str(path)) is None
 
 
-def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(workflow, monkeypatch, capsys):
-    graph = workflow({"A": "echo A"})
+@pytest.fixture
+def cli_using_workflow(workflow, monkeypatch):
+    app, _ = get_app()
 
     def request(client, method, path, **kwargs):
-        response = graph.client.open(path, method=method, query_string=kwargs.get("params"), json=kwargs.get("json"))
-        if response.status_code >= 400:
-            raise cli.ClientError(response.json["error"], response.status_code)
-        return response.json
+        with app.test_client() as http:
+            response = http.open(path, method=method, query_string=kwargs.get("params"), json=kwargs.get("json"))
+            if response.status_code >= 400:
+                raise cli.ClientError(response.json["error"], response.status_code)
+            return response.json
 
+    monkeypatch.delenv("WORKFORCE_WORKSPACE", raising=False)
+    monkeypatch.delenv("WORKFORCE_WORKSESSION", raising=False)
     monkeypatch.setattr(cli.WorkspaceClient, "request", request)
+    return workflow
+
+
+def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(cli_using_workflow, capsys):
+    graph = cli_using_workflow({"A": "echo A"})
     target = str(graph.path)
     assert cli.main(["node", "add", target, "echo B", "--id", "B", "--after", "A"]) == 0
     assert capsys.readouterr().out.strip() == "B"
@@ -148,3 +157,101 @@ def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(workflow, mon
     assert saved.graph["groups"] == {"both": ("A", "B")}
     assert saved.nodes["B"]["command"] == "echo B" and saved.nodes["B"]["name"] == "Second"
     assert saved.edges["A", "B"] == {"id": edge_id, "edge_type": "non-blocking"}
+
+
+def test_node_cli_batched_edits_and_all_node_reset(cli_using_workflow, capsys):
+    graph = cli_using_workflow({
+        "A": {"command": "echo A", "status": "ran", "stdout": "A\n"},
+        "B": {"command": "echo B", "status": "fail", "stderr": "B\n"},
+    }, [("A", "B")])
+
+    assert cli.main(["node", "status", "A", "B"]) == 0
+    assert [node["node_id"] for node in json.loads(capsys.readouterr().out)["nodes"]] == ["A", "B"]
+    assert cli.main(["node", "status", "--id", "B", str(graph.path)]) == 0
+    assert json.loads(capsys.readouterr().out)["node_id"] == "B"
+    assert cli.main(["node", "edit", "command", "A", "missing", "--to", "echo NEW"]) == 1
+    assert graph.ctx.snapshot().nodes["A"]["command"] == "echo A"
+    assert cli.main(["node", "reset", "B"]) == 0
+    assert graph.status("B") == "idle" and "stderr" not in graph.ctx.snapshot().nodes["B"]
+    assert cli.main(["node", "edit", "status", "--to", "idle"]) == 0
+    assert graph.ctx.snapshot().nodes["A"]["stdout"] == "A\n"
+    assert cli.main(["node", "edit", "status", "A", "B", "--to", "ran"]) == 0
+    assert cli.main(["node", "clear"]) == 0
+    assert all(node["status"] == "ran" and "stdout" not in node and "stderr" not in node
+               for _, node in graph.ctx.snapshot().nodes(data=True))
+    assert cli.main(["node", "edit", "name", "A", "B", "--to", "Shared"]) == 0
+    assert cli.main(["node", "edit", "command", "A", "B", "--to", "echo shared"]) == 0
+    assert cli.main(["node", "edit", "position", "A", "B", "--to", "12", "34"]) == 0
+    assert cli.main(["node", "reset"]) == 0
+    for _, node in workfile.load(graph.path).nodes(data=True):
+        assert node["status"] == "idle" and node["name"] == "Shared"
+        assert node["command"] == "echo shared" and (node["x"], node["y"]) == (12, 34)
+    assert graph.edit("add-node", node_id=str(graph.path), command="echo path ID").status_code == 200
+    assert cli.main(["node", "rm", str(graph.path), "A"]) == 0
+    assert set(graph.ctx.snapshot()) == {"B"}
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["node", "rm"])
+    assert exit_info.value.code == 2
+    assert cli.main(["node", "rm", "--all"]) == 0
+    assert not graph.ctx.snapshot()
+
+
+def test_cli_workspace_default_ignores_detached_and_server_ls_lists_it(cli_using_workflow, monkeypatch, capsys):
+    linked = cli_using_workflow({"A": "echo A"})
+    detached = workspaces.detached(str(linked.path))
+    assert cli.main(["node", "ls"]) == 0
+    assert json.loads(capsys.readouterr().out)["nodes"][0]["id"] == "A"
+
+    other = cli_using_workflow({"B": "echo B"}, name="other")
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["node", "ls"])
+    assert exit_info.value.code == 2
+    assert "wf server ls" in capsys.readouterr().err
+    monkeypatch.setenv("WORKFORCE_WORKSPACE", str(other.path))
+    assert cli.main(["node", "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["nodes"][0]["node_id"] == "B"
+    assert cli.main(["server", "ls"]) == 0
+    output = capsys.readouterr().out
+    assert str(linked.path) in output and str(other.path) in output
+    assert f"{detached.workspace_id}\tdetached\t-\thttp://" in output
+    assert cli.main(["server", "status", "--space", str(linked.path)]) == 0
+    assert str(other.path) not in capsys.readouterr().out
+
+
+def test_cli_named_open_create_and_protected_save(cli_using_workflow, tmp_path, monkeypatch):
+    cli_using_workflow({"A": "echo A"})
+    source = graph_file(tmp_path / "source.wf")
+    destination = graph_file(tmp_path / "destination.wf", command="echo preserve")
+    created = tmp_path / "created.wf"
+    opened = []
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
+    assert cli.main(["server", "open", str(source), "--name", "source"]) == 0
+    assert cli.main(["open", str(source), "--name", "source"]) == 0
+    assert opened[0] == opened[1]
+    assert cli.main(["open", str(source), "--name", "different"]) == 1
+    assert cli.main(["new", "draft", "--file", str(created)]) == 0
+    assert get_context("draft").workfile_path == str(created)
+    assert cli.main(["save", str(destination), "--space", "source"]) == 1
+    assert workfile.load(destination).nodes["A"]["command"] == "echo preserve"
+    assert cli.main(["save", str(destination), "--space", "source", "--force"]) == 0
+    assert get_context("source").workfile_path == str(destination)
+    assert workfile.load(destination).nodes["A"]["command"] == "echo A"
+
+
+def test_cli_opens_distinct_workfiles_across_selected_nodes(cli_using_workflow, tmp_path, monkeypatch):
+    cli_using_workflow({"A": "./child.wf", "B": "workforce child.wf", "C": "echo plain"})
+    child = graph_file(tmp_path / "child.wf")
+    opened = []
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
+    assert cli.main(["node", "open"]) == 0
+    assert len(opened) == 1 and get_context(str(child)) is not None
+
+
+def test_cli_stop_reports_queued_and_running_counts(cli_using_workflow, capsys):
+    graph = cli_using_workflow({"A": gate("done"), "B": "echo B"}, [("A", "B")])
+    runner = graph.subscribe()
+    assert graph.run(runner).status_code == 202
+    wait_for(lambda: graph.status("A") == "running")
+    assert cli.main(["space", "stop"]) == 0
+    assert "Queued cancelled: 1. Running stopped: 1." in capsys.readouterr().out
+    assert runner.result()["failed"] == {"A": "stopped", "B": "stopped"}

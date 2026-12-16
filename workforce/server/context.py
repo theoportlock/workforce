@@ -64,13 +64,13 @@ class ServerContext:
             return "broken"
         return "linked"
 
-    def persist_graph(self, destination=None):
+    def persist_graph(self, destination=None, *, overwrite=True):
         path = destination if destination is not None else self.workfile_path
         if path is None:
             return
         was_broken = self.link_error
         try:
-            workfile.save(self.cached_graph, path, require_existing=destination is None)
+            workfile.save(self.cached_graph, path, overwrite=overwrite, require_existing=destination is None)
         except OSError:
             if destination is not None:
                 raise

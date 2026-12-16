@@ -34,8 +34,9 @@ Install Workforce and open the browser editor.
    pip install workforce
    workforce open
 
-With an existing ``./Workfile.wf``, ``open`` loads it in the browser. Otherwise
-it opens the server index. Use ``workforce`` for help and
+Use ``wf server open ./Workfile.wf`` to load an existing workfile in the browser.
+Without a workspace default or a sole loaded workspace, ``open`` opens the
+server index. Use ``workforce`` for help and
 ``workforce server up`` or ``workforce server down`` to manage the server.
 Set ``WORKFORCE_URL`` for the endpoint and ``WORKFORCE_WORKSPACE`` for the
 default workspace.
@@ -49,9 +50,10 @@ Load and run a linked YAML workspace from the CLI.
 
    workforce server up
    workforce server load ./Workfile.wf --name analysis
-   workforce space run analysis
-   workforce run analysis --nodes node1
-   workforce status analysis
+   wf server ls
+   wf space run --space analysis
+   wf run --space analysis --nodes node1
+   wf server status --space analysis
 
 The server executes both CLI and browser requests. ``--nodes`` runs the
 subgraph induced by the selected nodes. Use ``./Workfile.wf -o snapshot.wf``

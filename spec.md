@@ -8,7 +8,7 @@ Workforce edits and executes workflows defined as directed graphs of shell comma
 
 The Workforce Server owns graph state, workspace management, scheduling, and shell execution. The React web editor and the CLI submit operations to the same server. Every web editor operation is available through the CLI. A request can run the full graph or a selected subgraph. A node can invoke another workfile as a shell command.
 
-A server hosts multiple isolated workspaces. A workspace linked to a workfile uses the file’s resolved absolute path as its ID unless the caller supplies `--name`. Each direct execution of a workfile gets a separate, temporary workspace, including when the same file is open for editing.
+A server hosts multiple isolated workspaces. A workspace linked to a workfile defaults to the file’s resolved absolute path as its ID. The caller can assign an ID when loading, opening, or creating a workfile. Each direct execution of a workfile gets a separate, temporary workspace, including when the same file is open for editing.
 
 ### Deployment and trust model
 
@@ -28,7 +28,7 @@ An on-demand server stays up while runs or editing sessions are active and may e
 
 **Workspace context.** Each `ServerContext` owns its in-memory graph, mutation queue, serialized graph worker, event bus, output queue, client subscriptions, and subprocess and PID records. It also tracks the linked workfile and its link health when applicable. Contexts each own their mutable state.
 
-**Workfile link health.** If a linked file is moved or deleted, the server detects the broken link on the next attempted write. The workspace stays usable in memory. The web editor shows a red indicator and `workforce status` reports the broken link. `workforce space save <workspace> <workfile>` saves and relinks it.
+**Workfile link health.** If a linked file is moved or deleted, the server detects the broken link on the next attempted write. The workspace stays usable in memory. The web editor shows a red indicator and `wf server ls` reports the broken link. Use `wf space save FILE --space WORKSPACE` to save and relink it.
 
 **REST API.** Workspace-scoped operations cover graph retrieval and editing, runs, wrappers, groups, status, output retrieval, and stop requests. A published OpenAPI specification describes the API. Mutations enter the owning workspace’s queue.
 
@@ -47,7 +47,7 @@ The CLI uses the same REST and Socket.IO interfaces as the web editor. Run comma
 | Variable | Meaning |
 | --- | --- |
 | `WORKFORCE_URL` | Server endpoint. Defaults to `http://127.0.0.1:5049`. |
-| `WORKFORCE_WORKSPACE` | Default workspace path or ID when a command accepts an omitted workspace argument. |
+| `WORKFORCE_WORKSPACE` | Default workspace ID, workfile path, or URL for workspace-scoped commands. |
 
 ## 3. Workfile format and persistence
 
@@ -143,7 +143,7 @@ The normal path is `idle` → `ready` → `run` → `running` → `ran`. A nonze
 
 ### 5.2 Run boundaries, overlap, and starting nodes
 
-Each request selects a node set `D`. An explicit `--nodes`, `--group`, or editor selection defines `D` directly. `--until X` includes `X` and its ancestors. `--from X Y` includes `X`, `Y`, and their descendants. With no selection, `D` is the whole graph. The induced subgraph contains every edge with both endpoints in `D`.
+Each request selects a node set `D`. An explicit `--nodes`, `--group`, or editor selection defines `D` directly. `--until X Y` includes `X`, `Y`, and their ancestors. `--from X Y` includes `X`, `Y`, and their descendants. Using both boundaries selects the intersection of the two sets. The server rejects an empty intersection. With no selection, `D` is the whole graph. The induced subgraph contains every edge with both endpoints in `D`.
 
 An accepted request enables the edges in its induced subgraph while the selection is active. The scheduler uses the union of those enabled edges. This allows shared nodes to connect overlapping selections while preserving the boundary of each accepted request. An edge with endpoints enrolled by separate requests remains disabled unless at least one active selection includes both endpoints. A node can have at most one active subprocess.
 
@@ -179,7 +179,7 @@ A successful node stays `ran` until a fresh activation dispatches it again or it
 
 On failure, the worker follows enabled edges and returns waiting downstream nodes to `idle`, clearing their pending activations and reporting them as skipped to affected callers. Independent branches continue. Downstream subprocesses that are already active retain their state until they finish or are stopped. A new request that selects failed nodes can retry them.
 
-`workforce space stop` kills the running subprocesses for the selected nodes, a group, or the whole workspace. The resulting nonzero exits follow the same failure and result rules. Stopping uses the recorded PIDs. Graceful stopping and signal escalation are outside the design.
+`wf space stop` cancels queued nodes and stops running subprocesses for the selected nodes, a group, or the whole workspace. Cancelling queued work returns those nodes to `idle` and records the cancellation in every active selection waiting on them. Waiting downstream nodes follow the failure propagation rules. Stopping an active subprocess uses its recorded PID, and the result follows the same failure rules. The CLI reports separate counts for queued work cancelled and running work stopped. Graceful stopping and signal escalation are outside the design.
 
 ### 5.6 Execution limits
 
@@ -209,7 +209,11 @@ Subprocess launch and monitoring do not block the workspace’s graph worker. Ea
 
 ## 9. CLI reference
 
-Workspace arguments accept a workfile path or a workspace ID. The server executes every run command. Bare `workforce` prints help. Use `workforce open` to open the browser and `workforce <workfile-path>` to execute a detached workfile.
+`wf` and `workforce` are equivalent console entry points. With no arguments they print help. The server executes every run command.
+
+Workspace-scoped commands use `--space WORKSPACE`, then `WORKFORCE_WORKSPACE` or its legacy alias `WORKFORCE_WORKSESSION`, then the sole loaded workspace. Temporary detached runs are excluded from implicit selection. An explicit or configured target must resolve. If zero or multiple workspaces are eligible, commands that need a workspace prompt for `--space` and point to `wf server ls`. `open` uses the server index in that case.
+
+`WORKSPACE` accepts an ID, a path, or a workspace URL. A path resolves by canonical path on the selected server. Opening, running a linked workspace, or using a graph command can register a workfile on demand. A workspace URL selects its own server. Existing unambiguous positional forms remain available, including `wf node ls Workfile.wf` and `wf node status --id NODE_ID Workfile.wf`.
 
 ### Server commands
 
@@ -217,20 +221,18 @@ Server commands manage what the server hosts and executes.
 
 | Command | Behavior |
 | --- | --- |
-| `workforce server up [--foreground] [--host <address>] [--port <port>]` | Start the local server. |
-| `workforce server down` | Request shutdown at `WORKFORCE_URL`. |
-| `workforce server ps [<workspace>]` | List running nodes in one workspace or across the server. |
-| `workforce server top <workspace> -n 2` | Refresh the running-node view every two seconds. |
-| `workforce server load <workfile> [--name <id>] [--autounload]` | Register a linked workfile. `--autounload` requests cleanup on run completion. |
-| `workforce server load -r <workfiles>` | Load workfiles listed in a file. |
-| `workforce server unload <workspace>` | Remove the workspace from the registry. |
+| `wf server up [--foreground] [--host ADDRESS] [--port PORT]` | Start the local server. |
+| `wf server down` | Request shutdown at the selected endpoint. |
+| `wf server ls` | List all loaded workspaces with IDs, link states, workfile paths, and workspace URLs. Label detached runs. |
+| `wf server status [--space WORKSPACE]` | Show the endpoint and workspace link details. The top-level `wf status [WORKSPACE]` is an alias. |
+| `wf server ps [--space WORKSPACE]` | List queued and running nodes. |
+| `wf server top [--space WORKSPACE] [--interval SECONDS]` | Refresh the process view every two seconds by default. `-n` is an alias. |
+| `wf server load FILE [--name ID] [--autounload]` | Register a linked workfile. `--autounload` requests cleanup after execution and subscribers finish. |
+| `wf server load --list FILE` | Load workfiles listed one per line, resolving relative entries from the list file. Skip blank lines and `#` comments. `-r` is an alias. |
+| `wf server unload [--space WORKSPACE]` | Remove an idle workspace from the registry. |
+| `wf server open [WORKSPACE] [--name ID]` | Open a workspace or the server index in the browser and print its URL. `wf open` is an alias. Accept `--space` in place of the positional workspace. `--name` assigns the ID on first registration. Report a conflicting name on an existing registration. |
 
-### Top-level commands
-
-| Command | Behavior |
-| --- | --- |
-| `workforce status` | Show the endpoint and registered workspaces, including broken links. |
-| `workforce open [<workspace>]` | Open a workspace in the browser, loading a linked workfile as needed. Use the index when there is no explicit or default workspace. |
+`server ls` always shows the full registry. `server status`, `ps`, and `top` show the full server unless explicitly filtered, regardless of the configured workspace default.
 
 ### Space commands
 
@@ -238,46 +240,50 @@ Space commands manage individual workspace contents and state.
 
 | Command | Behavior |
 | --- | --- |
-| `workforce space new <workspace>` | Create a blank workspace. A path also creates a linked workfile. Alias `workforce new`. |
-| `workforce space save <workspace> <workfile>` | Save and relink a workspace. Alias `workforce save`. |
-| `workforce space ps [<workspace>]` | List running nodes in the selected or default workspace. |
+| `wf space new ID [--file FILE]` | Create an empty workspace and optionally create and link its workfile. A path-only operand uses the canonical path as the ID. Alias `wf new`. |
+| `wf space save FILE [--space WORKSPACE] [--force]` | Write the workfile and relink the workspace, preserving its ID. Require `--force` to replace a file other than the workspace’s current link. Alias `wf save`. |
+| `wf space ps [--space WORKSPACE]` | List queued and running nodes in the resolved workspace. |
 
 ### Running and stopping
 
 | Command or option | Behavior |
 | --- | --- |
-| `workforce space run <workspace>` | Run a registered workspace or load a linked workfile and run it. |
-| `workforce <workspace-id>` | Run a registered workspace. |
-| `./workfile.wf` or `workforce <workfile-path>` | Run a temporary detached workspace created from the workfile. |
+| `wf space run [--space WORKSPACE]` | Run a linked workspace. Alias `wf run`. |
+| `wf WORKSPACE_ID` | Run a registered workspace. Use `wf run --space WORKSPACE_ID` for an ID that resembles a path or command. |
+| `./workfile.wf` or `wf ./workfile.wf` | Run a temporary detached workspace created from the workfile. |
 | `--nodes n1 n2` | Select exactly these nodes. |
 | `--group <group-id>` | Select the group’s nodes. |
-| `--until n1` | Select `n1` and its ancestors. |
-| `--from n1 n2` | Select `n1`, `n2`, and their descendants. |
+| `--until n1 n2` | Select the listed nodes and their ancestors. |
+| `--from n1 n2` | Select the listed nodes and their descendants. |
 | `--wrapper '<template>'` | Apply an outer wrapper template to the new execution. |
 | `-o <path>` | Write the executable output workfile for a direct invocation. |
-| `workforce space stop [<workspace>] [--nodes n1 n2 \| --group g1]` | Kill running subprocesses for the specified nodes or group, or all running nodes in the workspace when no filter is given. `--node` is an alias for `--nodes`. |
+| `wf space stop [--space WORKSPACE] [--nodes n1 n2 \| --group g1]` | Cancel queued work and stop running nodes in scope. With no filter, target the whole workspace. `--node` is an alias for `--nodes`. |
+
+Choose `--nodes`, `--group`, or the run boundaries. `--from` and `--until` can be used together as described in Section 5.2.
 
 ### Wrapper and graph operations
 
+All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or more positional IDs. Omitting them selects all nodes in the resolved workspace. The graph worker resolves that selection and validates the entire batch before applying edits.
+
 | Command | Behavior |
 | --- | --- |
-| `workforce wrapper cat <workspace>` | View the graph wrapper. |
-| `workforce wrapper edit <workspace> '<template>'` | Change the graph wrapper through the mutation queue. |
-| `workforce node add <workspace> <cmd> [--id ID] [--after ID] -x X -y Y` | Add a node and print its ID. `--after` draws an edge from an existing node and defaults to a horizontal offset of 100. |
-| `workforce node edit status <workspace> <id> <status>` | Change node status. |
-| `workforce node edit command <workspace> <id> <cmd>` | Change a node command and clear its output. |
-| `workforce node edit name <workspace> <id> <name>` | Set the display name while preserving the node ID. |
-| `workforce node ls <workspace>` | List nodes and IDs. |
-| `workforce node status --id <id> <workspace>` | Show node and edge details, including output. |
-| `workforce node clear <workspace> <id>...` | Clear the specified nodes’ captured output. |
-| `workforce node rm <workspace> <id>...` | Remove nodes and their incident edges and group memberships. |
-| `workforce node open <workspace> --id <id>` | Open `.wf` files referenced in the node command through the linked workspace flow. |
-| `workforce edge add <workspace> <src> <tgt> [--blocking \| --nonblocking]` | Add an edge. Defaults to blocking. |
-| `workforce edge edit type <workspace> <id> --blocking \| --nonblocking` | Change an edge’s type. |
-| `workforce edge ls <workspace>` | List edges and IDs. |
-| `workforce group add <workspace> <node-id>... [--id <group-id>]` | Create a group containing the nodes and their interconnecting edges. |
-| `workforce group ls <workspace>` | List groups. |
-| `workforce group rm <workspace> <group-id>` | Remove a group. |
+| `wf wrapper cat` / `wf wrapper edit TEMPLATE` | View or update the graph wrapper. |
+| `wf node add COMMAND [--id ID] [--after NODE_ID] [-x X] [-y Y]` | Add a node and print its ID. `--after` adds a blocking edge and defaults to a horizontal offset of 100. |
+| `wf node ls` | List nodes and IDs. |
+| `wf node status [NODE_ID ...]` | Show node status, incident edges, and latest results. Print a single JSON object for one explicit ID, or a `nodes` collection otherwise. |
+| `wf node edit status [NODE_ID ...] --to STATUS` | Apply `idle`, `ran`, or `fail` to the selected nodes. The `run` override dispatches them directly. |
+| `wf node edit command [NODE_ID ...] --to COMMAND` | Apply a shared shell command and clear captured results. |
+| `wf node edit name [NODE_ID ...] --to NAME` | Apply a display name while preserving each node ID. |
+| `wf node edit position [NODE_ID ...] --to X Y` | Apply shared canvas coordinates. |
+| `wf node clear [NODE_ID ...]` | Clear captured output and exit codes. |
+| `wf node reset [NODE_ID ...]` | Set statuses to `idle` and clear captured results in one edit. |
+| `wf node open [NODE_ID ...]` | Open distinct workfiles referenced by the selected node commands. |
+| `wf node rm NODE_ID ...` / `wf node rm --all` | Remove nodes, their incident edges, and group memberships. |
+| `wf edge add SOURCE TARGET [--blocking \| --nonblocking]` | Add an edge. Defaults to blocking. |
+| `wf edge edit type EDGE_ID (--blocking \| --nonblocking)` | Change an edge’s type. |
+| `wf edge ls` / `wf edge rm EDGE_ID` | List edges or remove an edge. |
+| `wf group add [NODE_ID ...] [--id GROUP_ID]` | Create a group containing the selected nodes and their interconnecting edges. |
+| `wf group ls` / `wf group rm GROUP_ID` | List groups or remove a group definition. |
 
 ## 10. Web editor interaction reference
 
@@ -290,7 +296,7 @@ Space commands manage individual workspace contents and state.
 | Shift + right-click drag | Draw a non-blocking edge. |
 | Double-click or right-click an edge | Change its type. |
 | `r` | Run the selected subgraph, or the whole graph when nothing is selected. |
-| `s` | Stop running subprocesses for the selected nodes, or all running subprocesses in the workspace when nothing is selected. |
+| `s` | Stop running subprocesses for the selected nodes, or for the entire workspace when nothing is selected. |
 | `d` | Delete selected nodes. |
 | `w` | Edit the graph wrapper. |
 | `e` | Edit the selected node. |

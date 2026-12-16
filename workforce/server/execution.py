@@ -36,8 +36,9 @@ class Subprocess:
 
     def stop(self):
         with self.lock:
-            self.cancelled = True
-            if self.process and not self.settled:
+            if self.settled or self.cancelled:
+                return None
+            if self.process:
                 try:
                     if os.name == "posix":
                         os.killpg(self.process.pid, signal.SIGKILL)
@@ -45,6 +46,8 @@ class Subprocess:
                         self.process.kill()
                 except ProcessLookupError:
                     pass
+            self.cancelled = True
+            return "running" if self.process else "queued"
 
 
 @dataclass(eq=False)
@@ -67,7 +70,9 @@ def select_nodes(graph, filters, *, running=False):
     keys = [key for key in ("nodes", "group", "until", "from") if filters.get(key) is not None]
     if not keys:
         return set(graph)
-    if len(keys) != 1 or (running and keys[0] not in {"nodes", "group"}):
+    if (len(keys) > 1 and set(keys) != {"from", "until"}) or (
+        running and any(key not in {"nodes", "group"} for key in keys)
+    ):
         raise WorkspaceError("Choose one selection option", 400)
     key = keys[0]
     value = filters[key]
@@ -76,21 +81,30 @@ def select_nodes(graph, filters, *, running=False):
         if not isinstance(value, str) or value not in groups:
             raise WorkspaceError(f"Unknown group: {value}", 400)
         return set(groups[value])
-    seeds = [value] if key == "until" else value
-    if not isinstance(seeds, list) or not all(isinstance(node, str) for node in seeds):
-        raise WorkspaceError(f"{key} requires node IDs", 400)
-    if not seeds:
-        if key == "nodes":
-            return set(graph)
-        raise WorkspaceError(f"{key} requires at least one node ID", 400)
-    unknown = next((node for node in seeds if node not in graph), None)
-    if unknown is not None:
-        raise WorkspaceError(f"Unknown node: {unknown}", 400)
-    selected = set(seeds)
-    if key in {"from", "until"}:
-        expand = nx.ancestors if key == "until" else nx.descendants
-        for node in seeds:
-            selected.update(expand(graph, node))
+
+    def expand(key):
+        seeds = filters[key]
+        if key == "until" and isinstance(seeds, str):
+            seeds = [seeds]
+        if not isinstance(seeds, list) or not all(isinstance(node, str) for node in seeds):
+            raise WorkspaceError(f"{key} requires node IDs", 400)
+        if not seeds:
+            if key == "nodes":
+                return set(graph)
+            raise WorkspaceError(f"{key} requires at least one node ID", 400)
+        unknown = next((node for node in seeds if node not in graph), None)
+        if unknown is not None:
+            raise WorkspaceError(f"Unknown node: {unknown}", 400)
+        selected = set(seeds)
+        if key in {"from", "until"}:
+            reachable = nx.ancestors if key == "until" else nx.descendants
+            for node in seeds:
+                selected.update(reachable(graph, node))
+        return selected
+
+    selected = set.intersection(*(expand(key) for key in keys))
+    if len(keys) > 1 and not selected:
+        raise WorkspaceError("No path connects the specified from and until nodes", 400)
     return selected
 
 
@@ -237,6 +251,8 @@ class Scheduler:
         if self.current.get(node) is not task:
             return
         del self.current[node]
+        if task.cancelled and code == 0:
+            code = -9
         attrs = self.graph.nodes[node]
         attrs.pop("log", None)
         attrs.update(errcode=code, stdout=stdout, stderr=stderr)
@@ -248,10 +264,10 @@ class Scheduler:
         if code == 0:
             self.ready_edges.update(attrs["id"] for (source, _), attrs in enabled.items() if source == node)
         else:
-            self._propagate_failure(node, enabled)
+            self._propagate_failure(node, enabled, "stopped" if task.cancelled else "failed")
         self.advance()
 
-    def _propagate_failure(self, node, enabled):
+    def _propagate_failure(self, node, enabled, reason="failed"):
         dependency = nx.DiGraph()
         dependency.add_node(node)
         dependency.add_edges_from(enabled)
@@ -266,7 +282,7 @@ class Scheduler:
         )
         for selection in self.selections:
             if node in selection.nodes:
-                selection.failed.setdefault(node, "failed")
+                selection.failed.setdefault(node, reason)
             for target in selection.nodes.intersection(skipped):
                 selection.failed.setdefault(target, "skipped after upstream failure")
 
@@ -356,14 +372,33 @@ class Scheduler:
         for selection in finished:
             self.ctx.finish(selection)
 
-    def stop(self, nodes):
+    def stop(self, nodes, *, cancel_queued=False):
         stopped = []
+        pending = []
         errors = []
         for node, task in self.current.items():
             if node in nodes:
                 try:
-                    task.stop()
-                    stopped.append(node)
+                    state = task.stop()
+                    if state == "running" or (state == "queued" and not cancel_queued):
+                        stopped.append(node)
+                    elif state == "queued":
+                        pending.append(node)
                 except OSError as error:
                     errors.append(f"{node}: {error}")
-        return {"killed": len(stopped), "stopped_nodes": stopped, "errors": errors}
+        queued = [
+            node for node in sorted(nodes - self.current.keys())
+            if self.graph.nodes[node]["status"] == "ready"
+        ] if cancel_queued else []
+        if queued:
+            enabled = self._enabled()
+            for node in queued:
+                self._status(node, "idle")
+            for node in queued:
+                self._propagate_failure(node, enabled, "stopped")
+            self.advance()
+        queued.extend(pending)
+        return {
+            "killed": len(stopped), "stopped_nodes": stopped,
+            "cancelled": len(queued), "cancelled_nodes": queued, "errors": errors,
+        }

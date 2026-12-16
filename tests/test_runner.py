@@ -119,6 +119,32 @@ def test_stop_group_and_disconnect_use_server_processes(workflow):
     wait_for(lambda: graph.status("B") == "ran")
 
 
+def test_stop_queued_node_cancels_overlapping_work_and_skips_dependents(workflow):
+    graph = workflow({"A": gate("done"), "B": "echo B", "C": "echo C"}, [("A", "B"), ("B", "C")])
+    primary, overlap = graph.subscribe(), graph.subscribe()
+    assert graph.run(primary).status_code == 202
+    wait_for(lambda: graph.status("A") == "running")
+    assert graph.run(overlap, nodes=["B", "C"]).status_code == 202
+    stopped = graph.edit("stop", nodes=["B"], cancel_queued=True).json
+    assert stopped["cancelled_nodes"] == ["B"] and stopped["cancelled"] == 1
+    assert stopped["killed"] == 0
+    assert overlap.result()["failed"] == {"B": "stopped", "C": "skipped after upstream failure"}
+    assert graph.status("B") == graph.status("C") == "idle"
+    (graph.path.parent / "done").touch()
+    assert not primary.result()["ok"]
+    assert list(output(primary)) == ["A"]
+
+
+def test_run_uses_intersection_of_multiple_boundaries(workflow):
+    graph = workflow({node: f"echo {node}" for node in "ABCDE"}, [("A", "B"), ("B", "C"), ("D", "E")])
+    runner = graph.subscribe()
+    assert graph.run(runner, **{"from": ["A", "D"], "until": ["B", "D"]}).status_code == 202
+    assert runner.result()["ok"]
+    assert set(output(runner)) == {"A", "B", "D"}
+    assert graph.status("C") == graph.status("E") == "idle"
+    assert graph.run(runner, **{"from": ["C"], "until": ["A"]}).status_code == 400
+
+
 def test_already_successful_node_finishes_without_dispatch(workflow):
     graph = workflow({"A": {"command": "exit 2", "status": "ran", "errcode": 0}})
     runner = graph.subscribe()

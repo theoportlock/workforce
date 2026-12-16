@@ -12,8 +12,8 @@ Starting and loading work
 
    workforce server up
    workforce server load ./Workfile.wf --name analysis
-   workforce open analysis
-   workforce status analysis
+   wf server open --space analysis
+   wf server ls
 
 ``workforce open`` can start a local server and load the workfile for you. When no
 workspace resolves, it opens the server index. Use ``workforce server up
@@ -33,18 +33,20 @@ workspace gets that canonical path as its ID unless you supply ``--name``.
 The default endpoint is ``http://127.0.0.1:5049``. Select another endpoint
 with ``--server-url``, ``WORKFORCE_URL``, or its legacy alias
 ``WORKFORCE_SERVER_URL``, in that order. A workspace URL selects its own
-endpoint. Commands with an optional workspace use ``WORKFORCE_WORKSPACE``,
-``WORKFORCE_WORKSESSION``, then an existing ``./Workfile.wf``.
+endpoint. Workspace commands use ``--space``, then ``WORKFORCE_WORKSPACE`` or
+``WORKFORCE_WORKSESSION``, then the sole loaded workspace. Detached runs are
+excluded from default selection. Use ``wf server ls`` to see every loaded
+workspace.
 
 Server management
 -----------------
 
 .. code-block:: bash
 
-   workforce server load -r workfiles.txt
-   workforce server unload analysis
-   workforce server ps
-   workforce server top analysis -n 2
+   wf server load --list workfiles.txt
+   wf server unload --space analysis
+   wf server ps
+   wf server top --space analysis --interval 2
 
 A load list contains one workfile path per line. Relative paths are relative
 to the list file. Blank lines and comment lines beginning with ``#`` are ignored.
@@ -56,29 +58,31 @@ Workspace management
 
 .. code-block:: bash
 
-   workforce space new ./draft.wf
-   workforce space save ./draft.wf ./saved.wf
-   workforce space ps ./saved.wf
+   wf space new draft --file ./draft.wf
+   wf space save ./saved.wf --space draft
+   wf space ps --space draft
 
 ``space new`` also accepts an ID for an unlinked workspace. ``space save``
-writes and relinks an existing workspace while preserving its ID. Use it to
-repair a broken workfile link. ``new`` and ``save`` are top-level aliases.
-The inspection commands connect to the selected server without starting it.
+writes and relinks an existing workspace while preserving its ID. Use
+``--force`` to replace an existing destination other than the current link.
+``new`` and ``save`` are top-level aliases. Server status and process views
+connect to the selected server without starting it.
 
 Running and editing workflows
 -----------------------------
 
 .. code-block:: bash
 
-   workforce space run ./Workfile.wf
-   workforce run analysis --nodes node1 node2
-   workforce analysis
+   wf space run --space ./Workfile.wf
+   wf run --space analysis --nodes node1 node2
+   wf analysis
 
 ``run`` aliases ``space run``. Use ``--nodes`` for an explicit subgraph,
-``--group`` for a named selection, ``--until`` for a node and its ancestors, or
-``--from`` for the descendants of one or more nodes. Stop all running nodes or
-use ``space stop analysis --group quality`` to stop a group. The CLI prints node
-output and exits with the result of its selection.
+``--group`` for a named selection, ``--until`` for nodes and their ancestors, or
+``--from`` for nodes and their descendants. Combine the boundaries to run their
+intersection. Use ``space stop --space analysis --group quality`` to cancel
+queued work and stop running nodes in a group. The CLI prints node output and
+exits with the result of its selection.
 
 Run an executable workfile directly to start with fresh execution state.
 Use ``-o`` to save its results in a separate YAML workfile.
@@ -103,8 +107,10 @@ selection, ``c`` resets every node. CLI operations use the same workspace.
 
 .. code-block:: bash
 
-   workforce node add analysis 'echo first' --id first -x 100 -y 100
-   workforce node add analysis 'echo second' --id second --after first
-   workforce group add analysis first second --id quality
-   workforce space run analysis --group quality
-   workforce node status analysis --id second
+   wf node add 'echo first' --id first -x 100 -y 100 --space analysis
+   wf node add 'echo second' --id second --after first --space analysis
+   wf group add first second --id quality --space analysis
+   wf space run --group quality --space analysis
+   wf node status second --space analysis
+   wf node edit status first second --to idle --space analysis
+   wf node reset --space analysis

@@ -19,11 +19,12 @@ def test_bare_workfile_submits_detached_source_and_output(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PARAM", "a ' \nb")
     monkeypatch.setenv("ignored", "lowercase")
-    assert cli.main(["workflow.wf", "-o", "out.wf", "--from", "A", "B"]) == 1
+    assert cli.main(["workflow.wf", "-o", "out.wf", "--from", "A", "B", "--until", "C", "D"]) == 1
     payload = calls[0]
     assert payload["source"] == str(tmp_path / "workflow.wf")
     assert payload["output"] == str(tmp_path / "out.wf")
     assert payload["from"] == ["A", "B"]
+    assert payload["until"] == ["C", "D"]
     assert payload["environment"]["PARAM"] == "a ' \nb"
     assert "ignored" not in payload["environment"]
 

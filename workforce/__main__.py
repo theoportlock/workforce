@@ -72,7 +72,16 @@ def _local_bind(url):
 
 
 def _default_workspace():
-    return os.environ.get("WORKFORCE_WORKSPACE") or os.environ.get("WORKFORCE_WORKSESSION") or utils.default_workfile()
+    return os.environ.get("WORKFORCE_WORKSPACE") or os.environ.get("WORKFORCE_WORKSESSION")
+
+
+def _target(args, *, defaults=True):
+    flag, operand = getattr(args, "space", None), getattr(args, "workspace", None)
+    if flag is not None and operand is not None:
+        raise UsageError("Use either --space or a positional workspace")
+    if flag == "" or operand == "":
+        raise UsageError("Workspace must be a nonempty ID, workfile path, or URL")
+    return flag or operand or (_default_workspace() if defaults else None)
 
 
 def _path_like(value):
@@ -149,29 +158,33 @@ class WorkspaceClient:
             start_server(host=bind[0], port=bind[1], on_demand=True)
             self.list()
 
-    def resolve(self, *, load=False, optional=False):
+    def resolve(self, *, load=False, optional=False, name=None):
         if self.target is None:
+            candidates = [workspace for workspace in self.list() if not workspace.get("detached")]
+            if len(candidates) == 1:
+                return candidates[0]
             if optional:
                 return None
-            raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+            reason = "Multiple workspaces are loaded" if candidates else "No workspace is loaded"
+            raise UsageError(f"{reason}. Use 'wf server ls', then select with --space or WORKFORCE_WORKSPACE")
         try:
             matches = self.list(target=True)
             if matches:
+                if name is not None and name != matches[0]["workspace_id"]:
+                    raise ClientError(f"Workspace is already registered as {matches[0]['workspace_id']}", 409)
                 return matches[0]
         except ClientError as error:
             if error.status != 404:
                 raise
         if load and self.exact_id is None:
             try:
-                return self.request("POST", "/workspace/register", json={
-                    "path": os.path.abspath(self.target),
-                    "reuse": True,
-                })
+                data = {"path": os.path.abspath(self.target), "reuse": True}
+                if name is not None:
+                    data["name"] = name
+                return self.request("POST", "/workspace/register", json=data)
             except ClientError as error:
                 if error.status != 404:
                     raise
-        if optional:
-            return None
         raise ClientError(f"Workspace is not loaded: {self.target}", 404)
 
     def workspace_request(self, method, workspace, suffix="", **kwargs):
@@ -196,18 +209,22 @@ def _launch_browser(url):
 
 
 def _open(args):
-    client = WorkspaceClient(args.server_url, args.workspace or _default_workspace())
+    target = _target(args)
+    if args.name is not None and target is None:
+        raise UsageError("Supply a workfile with --name")
+    client = WorkspaceClient(args.server_url, target)
     client.ensure_local_if_needed()
-    workspace = client.resolve(load=True, optional=args.workspace is None)
+    workspace = client.resolve(load=True, optional=True, name=args.name)
     url = client.workspace_url(workspace) if workspace else client.origin + "/"
     print(url)
     _launch_browser(url)
 
 
 def _run(args):
-    target = args.workspace or _default_workspace()
-    if target is None:
-        raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+    payload = _selection(args)
+    if payload.keys() & {"nodes", "group"} and payload.keys() & {"from", "until"}:
+        raise UsageError("Use --nodes, --group, or the --from/--until boundaries")
+    target = _target(args)
     client = WorkspaceClient(args.server_url, target)
     direct = args.operation == "bare" and client.exact_id is None and _path_like(target)
     if args.output is not None and not direct:
@@ -217,7 +234,6 @@ def _run(args):
     client.ensure_local_if_needed()
     from workforce.run.client import Runner
 
-    payload = _selection(args)
     if args.wrapper is not None:
         payload["wrapper"] = args.wrapper
     payload["environment"] = {
@@ -242,11 +258,14 @@ def _selection(args):
 
 
 def _stop(args):
-    client = WorkspaceClient(args.server_url, args.workspace or _default_workspace())
+    client = WorkspaceClient(args.server_url, _target(args))
     workspace = client.resolve()
-    result = client.workspace_request("POST", workspace, "/stop", json=_selection(args))
+    result = client.workspace_request("POST", workspace, "/stop", json={**_selection(args), "cancel_queued": True})
     for node in result["stopped_nodes"]:
         print(node)
+    for node in result.get("cancelled_nodes", []):
+        print(node)
+    print(f"Queued cancelled: {result.get('cancelled', 0)}. Running stopped: {result['killed']}.")
     for error in result["errors"]:
         print(error, file=sys.stderr)
     return int(bool(result["errors"]))
@@ -265,39 +284,89 @@ def _convert(args):
     print(args.destination)
 
 
+def _batch_workspace(client, target, server_url):
+    try:
+        workspace = client.resolve(optional=True)
+        if workspace is not None:
+            client.workspace_request("POST", workspace, "/node-statuses", json={"node_ids": [target]})
+            return client, workspace, False
+    except ClientError as error:
+        if error.status != 404:
+            raise
+
+    if "://" in target and utils.parse_workspace_url(target) is None:
+        return client, None, False
+    legacy = WorkspaceClient(server_url, target)
+    try:
+        return legacy, legacy.resolve(), True
+    except ClientError as error:
+        if error.status != 404:
+            raise
+    return client, None, False
+
+
 def _graph_operation(args):
     import json
 
-    client = WorkspaceClient(args.server_url, args.workspace or _default_workspace())
-    client.ensure_local_if_needed()
-    workspace = client.resolve(load=True)
     operation = args.operation
+    node_ids = getattr(args, "node_ids", [])
+    if operation == "node_rm" and bool(node_ids) == args.all:
+        raise UsageError("Supply node IDs or --all")
+    legacy_id = getattr(args, "legacy_node_id", None)
+    if legacy_id is not None:
+        if len(node_ids) > 1:
+            raise UsageError("Use positional node IDs or --id")
+        args.workspace = next(iter(node_ids), None)
+        node_ids = [legacy_id]
+    if operation.startswith("node_edit_") and args.value is None:
+        field = operation.removeprefix("node_edit_")
+        if args.space or len(node_ids) != (4 if field == "position" else 3):
+            raise UsageError("Supply the edit value with --to")
+        args.workspace, node, *values = node_ids
+        node_ids = [node]
+        args.value = values if field == "position" else values[0]
+
+    client = WorkspaceClient(args.server_url, _target(args))
+    client.ensure_local_if_needed()
+    workspace = None
+    if (operation in {"group_add", "node_clear", "node_rm"} and args.space is None
+            and len(node_ids) > 1 and _path_like(node_ids[0])):
+        client, workspace, legacy = _batch_workspace(client, node_ids[0], args.server_url)
+        if legacy:
+            node_ids = node_ids[1:]
+    if workspace is None:
+        workspace = client.resolve(load=True)
     path, fields, method = {
         "wrapper_cat": ("/get-graph", (), "GET"),
         "wrapper_edit": ("/edit-wrapper", ("wrapper",), "POST"),
         "node_add": ("/add-node", ("command", "node_id", "after", "x", "y"), "POST"),
-        "node_command": ("/edit-node-command", ("node_id", "command"), "POST"),
-        "node_name": ("/edit-node-label", ("node_id", "label"), "POST"),
-        "node_status_edit": ("/edit-status", (), "POST"),
-        "node_position": ("/edit-node-position", ("node_id", "x", "y"), "POST"),
+        "node_edit_status": ("/edit-nodes", ("value",), "POST"),
+        "node_edit_command": ("/edit-nodes", ("value",), "POST"),
+        "node_edit_name": ("/edit-nodes", ("value",), "POST"),
+        "node_edit_position": ("/edit-nodes", ("value",), "POST"),
         "node_ls": ("/list-nodes", (), "GET"),
-        "node_status": ("/get-node-log", (), "GET"),
-        "node_open": ("/open-node-workfiles", ("node_id",), "POST"),
-        "node_clear": ("/remove-node-logs", ("node_ids",), "POST"),
-        "node_rm": ("/remove-node", ("node_ids",), "POST"),
+        "node_status": ("/node-statuses", (), "POST"),
+        "node_open": ("/open-node-workfiles", (), "POST"),
+        "node_clear": ("/remove-node-logs", (), "POST"),
+        "node_reset": ("/edit-nodes", (), "POST"),
+        "node_rm": ("/remove-node", (), "POST"),
         "edge_ls": ("/list-edges", (), "GET"),
         "edge_add": ("/add-edge", ("source", "target", "edge_type"), "POST"),
         "edge_type": ("/edit-edge-type", ("edge_id", "edge_type"), "POST"),
         "edge_rm": ("/remove-edge", ("edge_id",), "POST"),
         "group_ls": ("/groups", (), "GET"),
-        "group_add": ("/groups", ("group_id", "node_ids"), "POST"),
+        "group_add": ("/groups", ("group_id",), "POST"),
         "group_rm": ("/groups", (), "DELETE"),
     }[operation]
     data = {name: getattr(args, name) for name in fields}
-    if operation == "node_status_edit":
-        data = {"element_type": "node", "element_id": args.node_id, "value": args.status}
-    if operation == "node_status":
-        path += "/" + quote(args.node_id, safe="")
+    if node_ids:
+        data["node_ids"] = node_ids
+    if operation.startswith("node_edit_"):
+        data["field"] = operation.removeprefix("node_edit_")
+    elif operation == "node_reset":
+        data["field"] = "reset"
+    elif operation == "node_rm" and args.all:
+        data["all"] = True
     elif operation == "group_rm":
         path += "/" + quote(args.group_id, safe="")
     result = client.workspace_request(method, workspace, path, **({"json": data} if method == "POST" else {}))
@@ -310,6 +379,8 @@ def _graph_operation(args):
             _launch_browser(url)
     elif operation in {"node_add", "edge_add", "group_add"}:
         print(result[operation.replace("_add", "_id")])
+    elif operation == "node_status":
+        print(json.dumps(result["nodes"][0] if len(node_ids) == 1 else result, ensure_ascii=False, indent=2))
     elif method == "GET":
         print(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -337,22 +408,32 @@ def _down(args):
 
 
 def _status(args):
-    client = WorkspaceClient(args.server_url, args.workspace)
-    workspace = client.resolve() if args.workspace else None
+    target = _target(args, defaults=False)
+    client = WorkspaceClient(args.server_url, target)
+    workspace = client.resolve() if target else None
     workspaces = [workspace] if workspace else client.list()
     print(client.origin)
     print("WORKSPACE\tLINK\tWORKFILE")
     for entry in sorted(workspaces, key=lambda item: item["workspace_id"]):
-        print(f'{entry["workspace_id"]}\t{entry["link_status"]}\t{entry["workfile_path"] or "-"}')
+        link = "detached" if entry.get("detached") else entry["link_status"]
+        print(f'{entry["workspace_id"]}\t{link}\t{entry["workfile_path"] or "-"}')
+
+
+def _list_workspaces(args):
+    client = WorkspaceClient(args.server_url)
+    entries = client.list()
+    print("WORKSPACE\tLINK\tWORKFILE\tURL")
+    for entry in sorted(entries, key=lambda item: item["workspace_id"]):
+        link = "detached" if entry.get("detached") else entry["link_status"]
+        print(f'{entry["workspace_id"]}\t{link}\t{entry["workfile_path"] or "-"}\t{client.workspace_url(entry)}')
 
 
 def _ps(args):
-    target = args.workspace
-    if args.operation == "space_ps":
-        target = target or _default_workspace()
-        if target is None:
-            raise UsageError("Supply a workspace or set WORKFORCE_WORKSPACE")
+    scoped = args.operation == "space_ps"
+    target = _target(args, defaults=scoped)
     client = WorkspaceClient(args.server_url, target)
+    if scoped and target is None:
+        target = client.exact_id = client.resolve()["workspace_id"]
     while True:
         entries = client.list(processes=True, target=target is not None)
         if target is not None and not entries:
@@ -373,14 +454,14 @@ def _ps(args):
 def _load(args):
     if args.list_file is not None:
         if args.workfile or args.name is not None or args.autounload:
-            raise UsageError("Use 'server load -r <list-file>' without a workfile, --name, or --autounload")
+            raise UsageError("Use 'server load --list FILE' without a workfile, --name, or --autounload")
         directory = os.path.dirname(os.path.abspath(args.list_file))
         with open(args.list_file, encoding="utf-8") as handle:
             entries = [line.strip() for line in handle]
         paths = [os.path.join(directory, entry) for entry in entries if entry and not entry.startswith("#")]
     else:
         if not args.workfile:
-            raise UsageError("Supply a workfile or use -r <list-file>")
+            raise UsageError("Supply a workfile or use --list FILE")
         paths = [args.workfile]
     client = WorkspaceClient(args.server_url)
     failed = False
@@ -400,22 +481,26 @@ def _load(args):
 
 
 def _unload(args):
-    client = WorkspaceClient(args.server_url, args.workspace)
+    client = WorkspaceClient(args.server_url, _target(args))
     client.workspace_request("DELETE", client.resolve())
 
 
 def _new(args):
     client = WorkspaceClient(args.server_url)
     value = args.name_or_path
-    payload = {"path": os.path.abspath(value)} if _path_like(value) else {"name": value}
+    if args.file is not None:
+        payload = {"name": value, "path": os.path.abspath(args.file)}
+    else:
+        payload = {"path": os.path.abspath(value)} if _path_like(value) else {"name": value}
     workspace = client.request("POST", "/workspace/new", json=payload)
     print(workspace["workspace_id"])
 
 
 def _save(args):
-    client = WorkspaceClient(args.server_url, args.workspace)
+    client = WorkspaceClient(args.server_url, _target(args))
     client.workspace_request(
-        "POST", client.resolve(), "/save-as", json={"new_path": os.path.abspath(args.workfile)}
+        "POST", client.resolve(), "/save-as",
+        json={"new_path": os.path.abspath(args.workfile), "force": args.force},
     )
 
 
@@ -438,12 +523,22 @@ def _selection_arguments(parser, *, stop=False):
     selection.add_argument("--nodes", *(["--node"] if stop else []), nargs="+", metavar="NODE_ID")
     selection.add_argument("--group", metavar="GROUP_ID")
     if not stop:
-        selection.add_argument("--until", metavar="NODE_ID")
-        selection.add_argument("--from", dest="from_nodes", nargs="+", metavar="NODE_ID")
+        parser.add_argument("--until", nargs="+", metavar="NODE_ID")
+        parser.add_argument("--from", dest="from_nodes", nargs="+", metavar="NODE_ID")
+
+
+def _workspace_arguments(parser, *, positional=True):
+    parser.add_argument("--space", metavar="WORKSPACE", help="workspace ID, workfile path, or URL")
+    if positional:
+        parser.add_argument("workspace", nargs="?", help=argparse.SUPPRESS)
+    return parser
 
 
 def _run_arguments(parser, *, direct=False):
-    parser.add_argument("workspace", nargs="?")
+    if direct:
+        parser.add_argument("workspace")
+    else:
+        _workspace_arguments(parser)
     _selection_arguments(parser)
     parser.add_argument("--wrapper", metavar="TEMPLATE")
     if direct:
@@ -463,40 +558,44 @@ def _parser():
         leaf.set_defaults(handler=handler, operation=operation or name)
         return leaf
 
-    command(commands, "open", _open, "Open a workspace or the server index").add_argument("workspace", nargs="?")
-    command(commands, "status", _status, "Show registered workspaces and workfile links").add_argument("workspace", nargs="?")
     server = commands.add_parser("server", help="Manage what the server hosts and executes")
     admin = server.add_subparsers(dest="server_command", required=True)
+    for group in (commands, admin):
+        open_ = _workspace_arguments(command(group, "open", _open, "Open a workspace or the server index"), positional=False)
+        open_.add_argument("workspace", nargs="?", help="workspace to open")
+        open_.add_argument("--name", metavar="ID", help="ID to use when registering a workfile")
+        _workspace_arguments(command(group, "status", _status, "Show registered workspaces and workfile links"))
+    command(admin, "ls", _list_workspaces, "List all loaded workspaces")
     up = command(admin, "up", _up, "Start a local Workforce server", ["start"])
     up.add_argument("--foreground", action="store_true")
     up.add_argument("--host", metavar="ADDRESS", help="explicitly choose an address to bind")
     up.add_argument("--port", type=_port)
     command(admin, "down", _down, "Request shutdown", ["stop"])
-    command(admin, "ps", _ps, "List queued and running nodes").add_argument("workspace", nargs="?")
-    top = command(admin, "top", _ps, "Refresh the process list")
-    top.add_argument("workspace", nargs="?")
-    top.add_argument("-n", type=_interval, default=2.0, dest="interval", metavar="SECONDS")
+    _workspace_arguments(command(admin, "ps", _ps, "List queued and running nodes"))
+    top = _workspace_arguments(command(admin, "top", _ps, "Refresh the process list"))
+    top.add_argument("-n", "--interval", type=_interval, default=2.0, metavar="SECONDS")
     load = command(admin, "load", _load, "Register linked YAML workfiles")
     load.add_argument("workfile", nargs="?")
-    load.add_argument("-r", dest="list_file", metavar="LIST_FILE")
+    load.add_argument("-r", "--list", dest="list_file", metavar="LIST_FILE")
     load.add_argument("--name", metavar="ID")
     load.add_argument("--autounload", action="store_true")
-    command(admin, "unload", _unload, "Remove a workspace from the server").add_argument("workspace")
+    _workspace_arguments(command(admin, "unload", _unload, "Remove a workspace from the server"))
 
     space = commands.add_parser("space", help="Manage individual workspace contents and state")
     actions = space.add_subparsers(dest="space_command", required=True)
-    command(actions, "ps", _ps, "List queued and running nodes in a workspace", operation="space_ps").add_argument(
-        "workspace", nargs="?"
+    _workspace_arguments(
+        command(actions, "ps", _ps, "List queued and running nodes in a workspace", operation="space_ps")
     )
-    stop = command(actions, "stop", _stop, "Stop selected workspace subprocesses")
-    stop.add_argument("workspace", nargs="?")
+    stop = _workspace_arguments(command(actions, "stop", _stop, "Cancel queued work and stop running nodes"))
     _selection_arguments(stop, stop=True)
     for group in (commands, actions):
         _run_arguments(command(group, "run", _run, "Run a linked workspace"))
-        command(group, "new", _new, "Create a workspace").add_argument("name_or_path")
-        save = command(group, "save", _save, "Save and relink a workspace")
-        save.add_argument("workspace")
+        new = command(group, "new", _new, "Create a workspace")
+        new.add_argument("name_or_path", metavar="ID")
+        new.add_argument("--file", metavar="FILE")
+        save = _workspace_arguments(command(group, "save", _save, "Save and relink a workspace"))
         save.add_argument("workfile")
+        save.add_argument("--force", action="store_true", help="replace an existing destination workfile")
 
     convert = command(commands, "convert", _convert, "Convert a GraphML workfile to executable YAML")
     convert.add_argument("source")
@@ -505,9 +604,13 @@ def _parser():
     def subgroup(group, name, help_text):
         return group.add_parser(name, help=help_text).add_subparsers(required=True)
 
-    def graph_command(group, name, operation, help_text, *arguments):
-        leaf = command(group, name, _graph_operation, help_text, operation=operation)
-        leaf.add_argument("workspace")
+    def graph_command(group, name, operation, help_text, *arguments, multiple=False):
+        leaf = _workspace_arguments(
+            command(group, name, _graph_operation, help_text, operation=operation), positional=not multiple
+        )
+        if multiple:
+            selection_help = "node IDs to remove" if operation == "node_rm" else "node IDs (default: all nodes)"
+            leaf.add_argument("node_ids", nargs="*", metavar="NODE_ID", help=selection_help)
         for argument in arguments:
             leaf.add_argument(argument)
         return leaf
@@ -522,19 +625,22 @@ def _parser():
     add.add_argument("-x", type=float)
     add.add_argument("-y", type=float)
     node_edits = subgroup(nodes, "edit", "Edit a node")
-    graph_command(node_edits, "status", "node_status_edit", "Change node status", "node_id", "status")
-    graph_command(node_edits, "command", "node_command", "Change the command", "node_id", "command")
-    graph_command(node_edits, "name", "node_name", "Change the display name", "node_id", "label")
-    graph_command(node_edits, "position", "node_position", "Change the canvas position", "node_id", "x", "y")
+    for field, value in (("status", "STATUS"), ("command", "COMMAND"), ("name", "NAME"), ("position", ("X", "Y"))):
+        edit_nodes = graph_command(node_edits, field, f"node_edit_{field}", f"Change the nodes' {field}", multiple=True)
+        if field == "position":
+            edit_nodes.add_argument("--to", dest="value", nargs=2, metavar=value)
+        else:
+            edit_nodes.add_argument("--to", dest="value", metavar=value)
     graph_command(nodes, "ls", "node_ls", "List nodes")
-    for name in ("status", "open"):
-        graph_command(nodes, name, f"node_{name}", f"{name.capitalize()} a node").add_argument(
-            "--id", dest="node_id", required=True
+    for name, help_text in (("status", "Show node status and latest results"), ("open", "Open workfiles referenced by nodes")):
+        graph_command(nodes, name, f"node_{name}", help_text, multiple=True).add_argument(
+            "--id", dest="legacy_node_id", help=argparse.SUPPRESS
         )
-    for name in ("clear", "rm"):
-        graph_command(nodes, name, f"node_{name}", f"{name.capitalize()} selected nodes").add_argument(
-            "node_ids", nargs="+"
-        )
+    graph_command(nodes, "clear", "node_clear", "Clear captured results for selected nodes", multiple=True)
+    graph_command(nodes, "reset", "node_reset", "Reset selected nodes to idle and clear results", multiple=True)
+    graph_command(nodes, "rm", "node_rm", "Remove selected nodes", multiple=True).add_argument(
+        "--all", action="store_true", help="remove every node in the workspace"
+    )
 
     def edge_type(leaf, *, required=False):
         flags = leaf.add_mutually_exclusive_group(required=required)
@@ -548,8 +654,7 @@ def _parser():
     graph_command(edges, "ls", "edge_ls", "List dependencies")
     graph_command(edges, "rm", "edge_rm", "Remove a dependency", "edge_id")
     groups = subgroup(commands, "group", "Manage named node selections")
-    add_group = graph_command(groups, "add", "group_add", "Create a group")
-    add_group.add_argument("node_ids", nargs="+")
+    add_group = graph_command(groups, "add", "group_add", "Create a group", multiple=True)
     add_group.add_argument("--id", dest="group_id")
     graph_command(groups, "ls", "group_ls", "List groups")
     graph_command(groups, "rm", "group_rm", "Remove a group", "group_id")

@@ -6,7 +6,8 @@ NODE_IDS = {"type": "array", "items": STRING}
 EDGE_TYPE = {"enum": ["blocking", "non-blocking"]}
 SELECTION = {"nodes": NODE_IDS, "group": STRING}
 RUN = {
-    **SELECTION, "until": STRING, "from": NODE_IDS, "wrapper": STRING, "socketio_sid": STRING,
+    **SELECTION, "until": {"oneOf": [STRING, NODE_IDS]}, "from": NODE_IDS,
+    "wrapper": STRING, "socketio_sid": STRING,
     "environment": {"type": "object", "additionalProperties": STRING},
 }
 WORKSPACE = {"$ref": "#/components/schemas/Workspace"}
@@ -86,7 +87,7 @@ WORKSPACE_API = {
         "/workspace/new": {
             "post": {
                 "summary": "Create an empty workspace",
-                "description": "Supply a name for an unlinked workspace or a path for a new YAML workfile.",
+                "description": "Supply a name for an unlinked workspace or a path for a new YAML workfile with an optional name.",
                 "requestBody": body({"name": STRING, "path": STRING}),
                 "responses": {
                     "201": response("Created workspace", WORKSPACE),
@@ -110,12 +111,12 @@ WORKSPACE_API = {
             "parameters": [WORKSPACE_PATH],
             "post": {
                 "summary": "Save and relink a workspace",
-                "requestBody": body({"new_path": STRING}, ("new_path",)),
+                "requestBody": body({"new_path": STRING, "force": BOOLEAN}, ("new_path",)),
                 "responses": {
                     "200": response("Saved workspace with its original ID", WORKSPACE),
                     "400": response("The workfile could not be written", ERROR),
                     "404": response("Workspace not found", ERROR),
-                    "409": response("Path is already linked", ERROR),
+                    "409": response("Path is already linked or the file exists and force is false", ERROR),
                 },
             },
         },
@@ -124,7 +125,7 @@ WORKSPACE_API = {
             "post": {
                 "summary": "Enrol a linked workspace selection",
                 "description": (
-                    "Use one of nodes, group, until, or from to select a subgraph. "
+                    "Use nodes, group, or the intersection of the supplied from and until boundaries. "
                     "Supply the Socket.IO SID of a joined subscriber to receive node_output and run_complete."
                 ),
                 "requestBody": body(RUN),
@@ -151,8 +152,8 @@ WORKSPACE_API = {
         "/workspace/{workspace}/stop": {
             "parameters": [WORKSPACE_PATH],
             "post": {
-                "summary": "Stop subprocesses for selected nodes",
-                "requestBody": body(SELECTION),
+                "summary": "Stop subprocesses and optionally cancel queued work for selected nodes",
+                "requestBody": body({**SELECTION, "cancel_queued": BOOLEAN}),
                 "responses": {"200": response("Stop results"), "400": response("Invalid selection", ERROR)},
             },
         },
@@ -176,6 +177,7 @@ WORKSPACE_API = {
                     "url": {"type": "string", "format": "uri"},
                     "workfile_path": {"type": ["string", "null"]},
                     "link_status": {"enum": ["unlinked", "linked", "broken"]},
+                    "detached": BOOLEAN,
                     "nodes": {
                         "type": "array",
                         "items": {
@@ -215,7 +217,7 @@ for suffix, summary, properties in (
         "command": STRING, "node_id": STRING, "after": STRING,
         "x": {"type": "number"}, "y": {"type": "number"},
     }),
-    ("remove-node", "Remove nodes and their incident edges", {"node_ids": NODE_IDS}),
+    ("remove-node", "Remove nodes and their incident edges", {"node_ids": NODE_IDS, "all": BOOLEAN}),
     ("edit-node-command", "Edit a shell command and clear its output", {"node_id": STRING, "command": STRING}),
     ("edit-node-label", "Edit a node display name", {"node_id": STRING, "label": STRING}),
     ("edit-node-position", "Move a node", {"node_id": STRING, "x": {"type": "number"}, "y": {"type": "number"}}),
@@ -224,13 +226,21 @@ for suffix, summary, properties in (
         "element_type": STRING, "element_id": STRING, "value": STRING,
     }),
     ("edit-statuses", "Apply a status batch", {"updates": {"type": "array", "items": {"type": "object"}}}),
+    ("edit-nodes", "Apply one edit to selected nodes or all nodes", {
+        "field": {"enum": ["status", "command", "name", "position", "reset"]},
+        "value": {"oneOf": [STRING, {
+            "type": "array", "items": {"type": ["number", "string"]}, "minItems": 2, "maxItems": 2,
+        }]},
+        "node_ids": NODE_IDS,
+    }),
+    ("node-statuses", "Get the latest results for selected nodes or all nodes", {"node_ids": NODE_IDS}),
     ("remove-node-logs", "Clear node results", {"node_ids": NODE_IDS}),
     ("add-edge", "Create a dependency", {"source": STRING, "target": STRING, "edge_type": EDGE_TYPE}),
     ("edit-edge-type", "Change a dependency type", {"edge_id": STRING, "edge_type": EDGE_TYPE}),
     ("remove-edge", "Remove a dependency", {"edge_id": STRING}),
     ("edit-wrapper", "Set the graph wrapper", {"wrapper": {"type": ["string", "null"]}}),
     ("groups", "Create a group", {"group_id": STRING, "node_ids": NODE_IDS}),
-    ("open-node-workfiles", "Open workfiles named in a node command", {"node_id": STRING}),
+    ("open-node-workfiles", "Open workfiles named in selected node commands", {"node_id": STRING, "node_ids": NODE_IDS}),
 ):
     route = WORKSPACE_API["paths"].setdefault(
         f"/workspace/{{workspace}}/{suffix}", {"parameters": [WORKSPACE_PATH]},
@@ -239,7 +249,7 @@ for suffix, summary, properties in (
         "summary": summary,
         "requestBody": body(properties),
         "responses": {
-            "200": response("Mutation applied or workfiles opened"),
+            "200": response("Request completed"),
             "400": response("Invalid input", ERROR),
             "404": response("Workspace or graph element not found", ERROR),
             "409": response("ID or edge already exists", ERROR),

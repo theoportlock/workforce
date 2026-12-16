@@ -1,5 +1,0 @@
-#!/usr/bin/env workforce
-name: test
-nodes: {}
-edges: {}
-groups: {}

@@ -47,6 +47,7 @@ def describe(ctx, origin, processes=False):
             "workspace_id": ctx.workspace_id,
             "url": workspace_url(origin, ctx.workspace_id),
             "workfile_path": ctx.workfile_path,
+            "detached": ctx.source_path is not None,
             "link_status": ctx.link_status(),
             "client_count": sum(ctx.client_summary.values()),
             "clients": ctx.client_summary,
@@ -107,7 +108,7 @@ def register(path, *, name=None, autounload=False, reuse=False):
     validate_id(workspace_id)
     with _contexts_lock:
         linked = find_by_path(path)
-        if linked and reuse and name is None:
+        if linked and reuse and (name is None or name == linked.workspace_id):
             return linked
         if workspace_id in _contexts:
             raise WorkspaceError(f"Workspace ID already loaded: {workspace_id}", 409)
@@ -119,10 +120,10 @@ def register(path, *, name=None, autounload=False, reuse=False):
 def new(*, name=None, path=None):
     from workforce.server import _contexts, _contexts_lock, get_or_create_context
 
-    if (name is None) == (path is None):
+    if name is None and path is None:
         raise WorkspaceError("Supply a workspace name or a workfile path", 400)
     path = canonical_path(path) if path is not None else None
-    workspace_id = path if path is not None else name
+    workspace_id = path if name is None else name
     validate_id(workspace_id)
     with _contexts_lock:
         if workspace_id in _contexts or (path and find_by_path(path)):
@@ -138,7 +139,7 @@ def new(*, name=None, path=None):
         return get_or_create_context(workspace_id, path, graph=graph)
 
 
-def save(ctx, path):
+def save(ctx, path, *, force=True):
     from workforce.server import _contexts_lock
 
     path = canonical_path(path)
@@ -151,7 +152,9 @@ def save(ctx, path):
             if linked and linked is not ctx:
                 raise WorkspaceError(f"Workfile already linked to workspace {linked.workspace_id}", 409)
             try:
-                ctx.persist_graph(destination=path)
+                ctx.persist_graph(destination=path, overwrite=force or path == ctx.workfile_path)
+            except FileExistsError as error:
+                raise WorkspaceError(f"Workfile already exists: {path}. Use --force to replace it", 409) from error
             except OSError as error:
                 raise WorkspaceError(f"Could not save workfile {path}: {error}", 400) from error
             ctx.workfile_path = path
