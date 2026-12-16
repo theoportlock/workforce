@@ -26,7 +26,7 @@ RUN_LOCAL_ORIGIN_ENV = "_WORKFORCE_LOCAL_RUN_ORIGIN"
 # Workspace identification
 # -----------------------------------------------------------------------------
 
-def compute_workspace_id(workfile_path: str) -> str:
+def compute_workspace_id(workfile_path: str, *, hash_length: int = 12) -> str:
     """Compute deterministic workspace ID from absolute Workfile path.
     
     Normalizes paths to handle cross-OS and network share compatibility:
@@ -37,9 +37,10 @@ def compute_workspace_id(workfile_path: str) -> str:
     
     Args:
         workfile_path: Path to the workflow file
+        hash_length: Number of hex characters to include (8 for older bookmarks)
     
     Returns:
-        Workspace ID in format ws_<8-char-hash>
+        Workspace ID in format ws_<hash>
     """
     # Get absolute path
     abs_path = os.path.abspath(workfile_path)
@@ -66,7 +67,7 @@ def compute_workspace_id(workfile_path: str) -> str:
     
     # Compute hash of normalized path
     path_bytes = normalized_path.encode("utf-8")
-    hash_hex = hashlib.sha256(path_bytes).hexdigest()[:8]
+    hash_hex = hashlib.sha256(path_bytes).hexdigest()[:hash_length]
     return f"ws_{hash_hex}"
 
 

@@ -8,7 +8,7 @@ Workforce edits and executes workflows defined as directed graphs of shell comma
 
 The Workforce Server owns graph state, workspace management, scheduling, and shell execution. The React web editor and the CLI submit operations to the same server. Every web editor operation is available through the CLI. A request can run the full graph or a selected subgraph. A node can invoke another workfile as a shell command.
 
-A server hosts multiple isolated workspaces. A workspace linked to a workfile defaults to the file’s resolved absolute path as its ID. The caller can assign an ID when loading, opening, or creating a workfile. Each direct execution of a workfile gets a separate, temporary workspace, including when the same file is open for editing.
+A server hosts multiple isolated workspaces. A workspace linked to a workfile defaults to a short ID derived from the file’s resolved absolute path. The caller can assign an ID when loading, opening, or creating a workfile. Each direct execution of a workfile gets a separate, temporary workspace, including when the same file is open for editing.
 
 ### Deployment and trust model
 

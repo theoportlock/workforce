@@ -8,7 +8,7 @@ import networkx as nx
 
 from workforce import edit, workfile
 from workforce.server.events import Event
-from workforce.utils import workspace_url_segment
+from workforce.utils import compute_workspace_id, workspace_url_segment
 
 
 class WorkspaceError(Exception):
@@ -32,6 +32,16 @@ def find_by_path(path):
 
     with _contexts_lock:
         return next((ctx for ctx in _contexts.values() if ctx.workfile_path == path), None)
+
+
+def find_by_id(workspace_id):
+    from workforce.server import get_context
+
+    ctx = get_context(workspace_id)
+    if ctx is None and os.path.isabs(workspace_id):
+        # Older URLs used the canonical workfile path as the workspace ID.
+        ctx = find_by_path(workspace_id)
+    return ctx
 
 
 def contexts():
@@ -104,7 +114,7 @@ def register(path, *, name=None, autounload=False, reuse=False):
     from workforce.server import _contexts, _contexts_lock, get_or_create_context
 
     path = canonical_path(path)
-    workspace_id = path if name is None else name
+    workspace_id = compute_workspace_id(path) if name is None else name
     validate_id(workspace_id)
     with _contexts_lock:
         linked = find_by_path(path)
@@ -123,7 +133,7 @@ def new(*, name=None, path=None):
     if name is None and path is None:
         raise WorkspaceError("Supply a workspace name or a workfile path", 400)
     path = canonical_path(path) if path is not None else None
-    workspace_id = path if name is None else name
+    workspace_id = compute_workspace_id(path) if name is None else name
     validate_id(workspace_id)
     with _contexts_lock:
         if workspace_id in _contexts or (path and find_by_path(path)):

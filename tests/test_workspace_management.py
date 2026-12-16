@@ -10,6 +10,7 @@ import pytest
 from workforce import __main__ as cli
 from workforce import workfile
 from workforce.server import destroy_context, get_app, get_context, workspaces
+from workforce.utils import compute_workspace_id, workspace_url_segment
 
 
 @pytest.fixture
@@ -37,12 +38,16 @@ def test_registration_relink_and_browser_share_workspace(server, tmp_path):
 
     with app.test_client() as client:
         entry = client.post("/workspace/register", json={"path": str(alias), "reuse": False}).json
-        assert entry["workspace_id"] == str(path)
+        assert entry["workspace_id"] == compute_workspace_id(str(path))
         assert client.post("/workspace/register", json={"path": str(path), "reuse": False}).status_code == 409
         assert client.post("/workspace/register", json={"path": str(path)}).json["url"] == entry["url"]
 
         url = urlsplit(entry["url"]).path
+        assert url == f'/workspace/{entry["workspace_id"]}'
         assert client.get(url).status_code == 200
+        legacy_url = f"/workspace/{workspace_url_segment(str(path))}"
+        assert client.get(legacy_url + "/get-graph").json == client.get(url + "/get-graph").json
+        assert client.get("/workspaces", query_string={"id": str(path)}).json["workspaces"][0]["url"] == entry["url"]
         assert client.get(url + "/static/app.js").status_code == 200
         assert client.get("/").status_code == 200
         assert b"workflow with spaces" in client.get("/").data
@@ -119,10 +124,11 @@ def test_bulk_load_uses_list_directory_and_continues_after_errors(server, tmp_pa
     monkeypatch.setattr(cli.requests, "request", request)
     assert cli.main(["server", "load", "-r", str(listing)]) == 1
     captured = capsys.readouterr()
-    assert captured.out.strip() == str(path)
+    workspace_id = compute_workspace_id(str(path))
+    assert captured.out.strip() == workspace_id
     assert "missing.wf" in captured.err
     assert cli.main(["server", "unload", str(path)]) == 0
-    assert get_context(str(path)) is None
+    assert get_context(workspace_id) is None
 
 
 @pytest.fixture
@@ -254,7 +260,26 @@ def test_cli_opens_distinct_workfiles_across_selected_nodes(cli_using_workflow, 
     opened = []
     monkeypatch.setattr(cli, "_launch_browser", opened.append)
     assert cli.main(["node", "open"]) == 0
-    assert len(opened) == 1 and get_context(str(child)) is not None
+    assert len(opened) == 1 and get_context(compute_workspace_id(str(child))) is not None
+
+
+def test_cli_open_and_new_use_short_default_workspace_ids(cli_using_workflow, tmp_path, monkeypatch, capsys):
+    cli_using_workflow({"A": "echo A"})
+    source = graph_file(tmp_path / "Workfile.wf")
+    destination = tmp_path / ("long-directory-name" * 5) / source.name
+    destination.parent.mkdir()
+    opened = []
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
+
+    assert cli.main(["open", str(source)]) == 0
+    assert cli.main(["new", str(destination)]) == 0
+    created_id = capsys.readouterr().out.splitlines()[-1]
+    assert cli.main(["open", str(destination)]) == 0
+    first_id, second_id = (urlsplit(url).path.rsplit("/", 1)[1] for url in opened)
+    assert first_id == compute_workspace_id(str(source))
+    assert second_id == created_id == compute_workspace_id(str(destination))
+    assert first_id != second_id
+    assert all(len(workspace_id) == 15 and workspace_id.startswith("ws_") for workspace_id in (first_id, second_id))
 
 
 def test_cli_stop_reports_queued_and_running_counts(cli_using_workflow, capsys):

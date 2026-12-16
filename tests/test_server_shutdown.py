@@ -72,7 +72,7 @@ def test_server_add_registers_workspace(tmp_path):
     assert "path" in registration, "Missing path in registration"
     
     workspace_id = registration["workspace_id"]
-    assert workspace_id == str(workfile_path.resolve())
+    assert workspace_id == utils.compute_workspace_id(str(workfile_path))
     
     # Verify the workspace URL is correct
     assert utils.parse_workspace_url(registration["url"]) == (server_url, workspace_id)

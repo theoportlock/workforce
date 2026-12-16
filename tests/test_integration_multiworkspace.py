@@ -53,32 +53,34 @@ def test_registration_reuses_canonical_link(server_url, temp_workfile, tmp_path)
     alias.symlink_to(temp_workfile)
     workspace = utils.register_workspace(server_url, str(alias))
     try:
-        assert workspace["workspace_id"] == temp_workfile
+        workspace_id = utils.compute_workspace_id(temp_workfile)
+        assert workspace["workspace_id"] == workspace_id
         assert utils.register_workspace(server_url, temp_workfile)["url"] == workspace["url"]
-        assert utils.parse_workspace_url(workspace["url"]) == (server_url, temp_workfile)
+        assert utils.parse_workspace_url(workspace["url"]) == (server_url, workspace_id)
         url_segment = urlsplit(workspace["url"]).path.rsplit("/", 1)[1]
-        assert "/" not in url_segment
+        assert url_segment == workspace_id
     finally:
         utils.remove_workspace(server_url, workspace["workspace_id"])
 
 
 def test_workspace_survives_its_last_client_disconnect(server_url, temp_workfile):
     workspace = utils.register_workspace(server_url, temp_workfile)
+    workspace_id = workspace["workspace_id"]
     client = socketio.Client(reconnection=False)
     try:
         client.connect(server_url, transports=["websocket"], wait_timeout=3)
-        assert client.call("join_room", {"room": f"ws:{temp_workfile}"}, timeout=3)
-        diagnostic = registered_workspaces(server_url)[temp_workfile]
+        assert client.call("join_room", {"room": f"ws:{workspace_id}"}, timeout=3)
+        diagnostic = registered_workspaces(server_url)[workspace_id]
         assert diagnostic["link_status"] == "linked"
         assert diagnostic["client_count"] == 1
         assert "created_at" in diagnostic
         client.disconnect()
-        assert temp_workfile in registered_workspaces(server_url)
+        assert workspace_id in registered_workspaces(server_url)
     finally:
         if client.connected:
             client.disconnect()
         utils.remove_workspace(server_url, workspace["workspace_id"])
-    assert temp_workfile not in registered_workspaces(server_url)
+    assert workspace_id not in registered_workspaces(server_url)
 
 
 def test_multiple_workspace_graphs_stay_isolated(server_url, temp_workfile, tmp_path):

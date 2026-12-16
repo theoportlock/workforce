@@ -11,7 +11,13 @@ from workforce import edit, workfile
 from workforce.server import workspaces
 from workforce.server.execution import ExecutionSettings, select_nodes, wrapper_chain
 from workforce.server.sockets import claim_workspace, release_workspace
-from workforce.utils import RUN_LOCAL_ORIGIN_ENV, http_origin, workspace_id_from_segment, workspace_url_segment
+from workforce.utils import (
+    RUN_LOCAL_ORIGIN_ENV,
+    compute_workspace_id,
+    http_origin,
+    workspace_id_from_segment,
+    workspace_url_segment,
+)
 from workforce.web import frontend_file
 
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -107,10 +113,6 @@ def _live_subscription(ctx, sid):
 def register_routes(app):
     """Register all routes with workspace routing middleware."""
 
-    # Import here to avoid circular dependency
-    from workforce.server import get_context
-    from workforce.utils import compute_workspace_id
-
     @app.errorhandler(workspaces.WorkspaceError)
     def workspace_error(error):
         return jsonify({"error": str(error)}), error.status
@@ -121,7 +123,9 @@ def register_routes(app):
             app.config["WORKFORCE_LAST_REQUEST"] = time.monotonic()
         segment = (request.view_args or {}).get("workspace_id")
         g.workspace_id = workspace_id_from_segment(segment) if segment is not None else None
-        g.ctx = get_context(g.workspace_id) if g.workspace_id is not None else None
+        g.ctx = workspaces.find_by_id(g.workspace_id) if g.workspace_id is not None else None
+        if g.ctx is not None:
+            g.workspace_id = g.ctx.workspace_id
         if g.workspace_id is not None:
             request.view_args["workspace_id"] = g.workspace_id
 
@@ -164,9 +168,9 @@ def register_routes(app):
         if path is not None:
             selected = workspaces.find_by_path(workspaces.canonical_path(path))
             if selected is None and requested_id is not None:
-                selected = get_context(requested_id)
+                selected = workspaces.find_by_id(requested_id)
         elif requested_id is not None:
-            selected = get_context(requested_id)
+            selected = workspaces.find_by_id(requested_id)
         else:
             selected = None
         if path is not None or requested_id is not None:
@@ -542,7 +546,7 @@ def register_routes(app):
         ctx = g.ctx
         if ctx is None:
             path = data.get("workfile_path")
-            if not path or workspace_id != compute_workspace_id(path):
+            if not path or workspace_id != compute_workspace_id(path, hash_length=8):
                 raise workspaces.WorkspaceError("Workspace not found", 404)
             ctx = workspaces.register(path, reuse=True)
         return jsonify({
@@ -640,7 +644,7 @@ def register_routes(app):
         if ctx is None:
             # Older browser bookmarks can still declare a linked workfile.
             path = request.args.get("workfile_path")
-            if path and compute_workspace_id(path) == workspace_id:
+            if path and compute_workspace_id(path, hash_length=8) == workspace_id:
                 ctx = workspaces.register(path, reuse=True)
                 from flask import redirect
 

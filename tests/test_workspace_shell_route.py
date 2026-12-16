@@ -96,7 +96,8 @@ def test_workspace_static_asset_route_rejects_unknown_workspace():
 def test_existing_workfile_bookmark_redirects_to_canonical_workspace(tmp_path):
     workfile_path = tmp_path / "example.wf"
     workfile.save(nx.DiGraph(), workfile_path)
-    old_workspace_id = compute_workspace_id(str(workfile_path))
+    old_workspace_id = compute_workspace_id(str(workfile_path), hash_length=8)
+    workspace_id = compute_workspace_id(str(workfile_path))
     app = build_test_app()
 
     try:
@@ -105,10 +106,10 @@ def test_existing_workfile_bookmark_redirects_to_canonical_workspace(tmp_path):
                 f"/workspace/{old_workspace_id}", query_string={"workfile_path": str(workfile_path)}
             )
             assert response.status_code == 302
-            assert "/workspace/~" in response.location
-            assert get_context(str(workfile_path)) is not None
+            assert response.location.endswith(f"/workspace/{workspace_id}")
+            assert get_context(workspace_id) is not None
     finally:
-        destroy_context(str(workfile_path))
+        destroy_context(workspace_id)
 
 def test_home_shell_serves_its_own_assets_and_on_demand_setting():
     app = build_test_app()
