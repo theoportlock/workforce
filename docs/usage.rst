@@ -15,11 +15,13 @@ Starting and loading work
    wf server open --space analysis
    wf server ls
 
-``workforce open`` can start a local server and load the workfile for you. When no
-workspace resolves, it opens the server index. Use ``workforce server up
---foreground`` to keep the server attached to the terminal and ``workforce
-server down`` to request shutdown. ``server start`` and ``server stop`` are
-aliases.
+With the default endpoint, ``workforce open`` can start a local server and load
+the workfile for you. When no workspace resolves, it opens the server index.
+On Windows, put the ``bin`` directory of a native Bash installation such as
+Git for Windows first on the server's ``PATH`` before starting it.
+Use ``workforce server up --foreground`` to keep the server attached to the
+terminal and ``workforce server down`` to request shutdown. ``server start``
+and ``server stop`` are aliases.
 
 Use ``workforce server up --host <address>`` to bind explicitly to a network
 interface. Every client that can reach that interface can edit and execute
@@ -34,7 +36,8 @@ find registered IDs and URLs.
 The default endpoint is ``http://127.0.0.1:5049``. Select another endpoint
 with ``--server-url``, ``WORKFORCE_URL``, or its legacy alias
 ``WORKFORCE_SERVER_URL``, in that order. A workspace URL selects its own
-endpoint. Workspace commands use ``--space``, then ``WORKFORCE_WORKSPACE`` or
+endpoint. A client that cannot reach an explicitly selected endpoint reports a
+connection error. Workspace commands use ``--space``, then ``WORKFORCE_WORKSPACE`` or
 ``WORKFORCE_WORKSESSION``, then the sole loaded workspace. Detached runs are
 excluded from default selection. Use ``wf server ls`` to see every loaded
 workspace.
@@ -86,16 +89,21 @@ intersection. Use ``space stop --space analysis --group quality`` to cancel
 queued work and stop running nodes in a group. The CLI prints node output and
 exits with the result of its selection.
 
-For a remote run, use the remote server URL and a workspace it hosts.
+To run a workspace from another environment, use a URL that reaches its server
+and the workspace ID shown by ``server ls``. This works in either direction
+between Windows and WSL. The server runs the commands in its own environment.
 
 .. code-block:: bash
 
    wf --server-url http://server.example:5049 space run analysis -o results.wf
 
-Relative input workfile paths for run commands resolve from the directory
-where you invoke the CLI for loopback connections, and from the server's
-working directory for remote connections. Pass uppercase workflow variables
-with ``--NAME VALUE`` or ``--NAME=VALUE`` to override exported values.
+With an explicit endpoint, input workfile paths resolve on the server, with
+relative paths based on the server's working directory. With the implicit
+local default or a nested invocation on the server, relative input paths use
+the invoking process's working directory. To pass a workflow parameter, use
+``--NAME VALUE`` or ``--NAME=VALUE``. The server overlays those values on its
+environment. Replace client-side inline assignments such as ``DATA=inputs.tsv``
+with ``--DATA inputs.tsv``.
 
 Use ``-o`` to save a run's results in a separate YAML workfile on the server.
 Relative output paths resolve from the server's working directory, including

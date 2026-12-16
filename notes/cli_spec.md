@@ -14,7 +14,8 @@ workspace operations, and the server executes every workflow command.
 | `workforce <workspace-id> [<run-options>]` | Run an already registered workspace by ID. |
 | `./workfile.wf [<run-options>] [-o <path>]` or `workforce <workfile-path> [<run-options>] [-o <path>]` | Execute the workfile in a fresh detached workspace and leave the source file untouched. |
 
-`workforce open` and run commands can start a local server on demand. A detached
+`workforce open` and run commands can start a local server on demand when using
+the implicit local default. A detached
 invocation uses `--name` first, then the YAML name, or a temporary ID for an
 unnamed run. IDs must be unique on the server. Bare workfile execution accepts
 `.wf` paths and other recognizable YAML workfile paths, such as `./Workfile`.
@@ -43,7 +44,7 @@ in this order.
 3. The legacy `WORKFORCE_SERVER_URL`
 4. `http://127.0.0.1:5049`
 
-If a selected remote endpoint is unavailable, report a connection error. The
+If an explicitly selected endpoint is unavailable, report a connection error. The
 server processes commands under its OS account, and endpoint reachability grants
 access to execute commands in any workspace.
 
@@ -122,10 +123,9 @@ while `--from B` includes the descendants that can also be re-enrolled.
 
 ## Parameters, wrappers, and output workfiles
 
-Pass workflow parameters as exported environment variables, including inline
-assignments before the command. The CLI forwards names matching
-`[A-Z][A-Z0-9_]*` and preserves their values. The server passes them as subprocess
-environment entries throughout the wrapper chain.
+Pass workflow parameters with `--NAME VALUE` or `--NAME=VALUE`, where names
+match `[A-Z][A-Z0-9_]*`. The server overlays these parameters on its own
+subprocess environment throughout the wrapper chain.
 
 Use `--wrapper '<template>'` with any selection to add an outer wrapper. The
 server inserts the node command into the graph wrapper, then inserts the result
@@ -141,13 +141,15 @@ selection reaches a terminal state, the server atomically writes an executable
 YAML snapshot with the graph and each node's latest status, exit code, stdout,
 and stderr. Failed executions can produce a snapshot. The destination must
 resolve to a different file from the source, including through symlinks. The
-CLI resolves relative source and output paths from its invocation directory.
-Those paths must be usable on the server's filesystem. With no `-o`, execution
+server resolves output paths from its working directory. With an explicit
+endpoint, it also resolves source paths from that directory. The implicit
+local default and nested runs use the CLI's invocation directory for source
+paths. With no `-o`, execution
 results stay in memory until the detached workspace is released.
 
 ```sh
-DATA=results/species.tsv OUT=results/species_correlation.tsv \
-  ./species_correlation.wf -o results/species_correlation_out.wf
+./species_correlation.wf --DATA results/species.tsv \
+  --OUT results/species_correlation.tsv -o results/species_correlation_out.wf
 ```
 
 Here `OUT` is a parameter the workflow can use for its TSV output. `OUTPUT` is

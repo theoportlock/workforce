@@ -104,6 +104,9 @@ class WorkspaceClient:
     def __init__(self, explicit_server=None, target=None):
         self.target = target
         self.exact_id = None
+        configured_server = (
+            explicit_server or os.environ.get("WORKFORCE_URL") or os.environ.get("WORKFORCE_SERVER_URL")
+        )
         if target and "://" in target:
             parsed = utils.parse_workspace_url(target)
             if parsed is None:
@@ -113,12 +116,8 @@ class WorkspaceClient:
             if explicit_server and _origin(explicit_server) != self.origin:
                 raise UsageError("Workspace URL conflicts with --server-url")
         else:
-            self.origin = _origin(
-                explicit_server
-                or os.environ.get("WORKFORCE_URL")
-                or os.environ.get("WORKFORCE_SERVER_URL")
-                or DEFAULT_SERVER
-            )
+            self.origin = _origin(configured_server or DEFAULT_SERVER)
+        self.implicit_default = self.exact_id is None and not configured_server
 
     def request(self, method, path, **kwargs):
         try:
@@ -157,17 +156,17 @@ class WorkspaceClient:
         try:
             self.list()
         except EndpointUnavailable:
-            bind = _local_bind(self.origin)
-            if bind is None:
+            if not self.implicit_default:
                 raise
             from workforce.server import start_server
 
-            start_server(host=bind[0], port=bind[1], on_demand=True)
+            host, port = _local_bind(self.origin)
+            start_server(host=host, port=port, on_demand=True)
             self.list()
 
     def run_path(self, path):
         local_origin = os.environ.get(utils.RUN_LOCAL_ORIGIN_ENV)
-        if _loopback(urlsplit(self.origin).hostname) or self.origin == local_origin:
+        if self.implicit_default or self.origin == local_origin:
             return os.path.abspath(path)
         return path
 
@@ -252,13 +251,9 @@ def _run(args):
     if args.wrapper is not None:
         payload["wrapper"] = args.wrapper
     payload["environment"] = {
-        name: value for name, value in os.environ.items()
-        if re.fullmatch(r"[A-Z][A-Z0-9_]*", name)
-    }
-    payload["environment"].update({
         name.removeprefix("environment_"): value
         for name, value in vars(args).items() if name.startswith("environment_")
-    })
+    }
     if args.output is not None:
         payload["output"] = args.output
     if direct:

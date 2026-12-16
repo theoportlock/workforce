@@ -20,7 +20,7 @@ Anyone who can reach the endpoint can add or edit command nodes and execute them
 
 ### 2.1 Workforce Server
 
-The server uses Flask and Socket.IO. `workforce server up` starts it in the background, or in the foreground with `--foreground`. A run or `workforce open` can start a local server on demand. `workforce server down` requests shutdown at the configured endpoint. Only one server can listen on a given address and port. A persistent systemd service is planned.
+The server uses Flask and Socket.IO. `workforce server up` starts it in the background, or in the foreground with `--foreground`. The CLI can start a server on demand when using the implicit local default. An unreachable explicit endpoint produces a connection error. `workforce server down` requests shutdown at the configured endpoint. Only one server can listen on a given address and port. A persistent systemd service is planned.
 
 An on-demand server stays up while runs or editing sessions are active and may exit once they finish. The workspace registry has no idle eviction while the server is running.
 
@@ -103,7 +103,7 @@ A workfile stores named shell templates in `wrappers`. Each group can list wrapp
 
 Each template requires at least one literal `{}`. Every occurrence receives the same verbatim inner command. The template supplies any desired shell quotes. For example, `bash -c '{}'` passes a command without embedded single quotes as one argument. A multiline subshell with `{}` on its own line groups arbitrary shell commands without nesting quote contexts. Bash evaluates the substituted outer command. A node with no wrappers runs directly in Bash. A request can add an outermost layer with `--wrapper`.
 
-The CLI sends exported environment variables that match `[A-Z][A-Z0-9_]*` and accepts explicit arguments such as `--INPUT results/test.tsv` or `--WORK=results/work`. Explicit arguments override exported values. The server overlays the request environment onto the subprocess environment, so both wrappers and node commands can read the values. Spaces, quotes, and newlines pass through as data.
+The CLI sends only workflow parameters supplied as explicit arguments such as `--INPUT results/test.tsv` or `--WORK=results/work`. The server resolves Bash using its own `PATH` and overlays the request parameters on its subprocess environment so wrappers and nodes can read them. Spaces, quotes, and newlines pass through as data.
 
 On first enrollment, the worker records the request environment, working directory, and transient wrapper. An overlapping request uses those settings for shared nodes. At dispatch the worker reads the current saved node command and wrapper chain, so a queued node can pick up edits before it starts.
 
@@ -116,15 +116,15 @@ On first enrollment, the worker records the request environment, working directo
 **Output workfile.** A workspace run or direct invocation can specify `-o <path>`. The CLI converts `-o` to an output-path field in the request alongside the parameter environment, and the server exposes the path to the wrapper chain as `OUTPUT`. The server resolves symlinks when checking that the destination differs from the linked or source workfile, both at admission and before writing. On completion, it atomically writes the graph and the latest status, exit code, stdout, and stderr per node to the destination as YAML, with the Workforce shebang and executable permission. A failed run can still produce this snapshot. The server reports a write failure as an unsuccessful result for the caller. Without `-o`, the detached workspace holds its state in memory until cleanup.
 
 ```sh
-DATA=results/species.tsv OUT=results/species_correlation.tsv \
-  ./species_correlation.wf -o results/species_correlation_out.wf
+./species_correlation.wf --DATA results/species.tsv \
+  --OUT results/species_correlation.tsv -o results/species_correlation_out.wf
 ```
 
-Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. Output paths always refer to the server filesystem, with relative paths resolved from the server's working directory. Relative input workfile paths are based on the CLI invocation directory for a loopback connection and on the server's working directory for other connections. Workflow parameter values are passed as supplied. Relative paths used by node commands follow the node’s working directory. PIDs and active scheduling state are never restored from workfile output.
+Here `OUT` is a workflow parameter used by the command in Section 3.1. `OUTPUT` is the destination of the execution workfile. Output paths always refer to the server filesystem, with relative paths resolved from the server's working directory. Relative input workfile paths are based on the server's working directory for explicit endpoints. For the implicit local default and server-launched nested workfiles, relative input paths use the invocation directory. Workflow parameter values are passed as supplied. Relative paths used by node commands follow the node’s working directory. PIDs and active scheduling state are never restored from workfile output.
 
 ## 4. Execution lifecycle and client results
 
-1. **Resolve the workspace.** The CLI connects to the server and starts a local server on demand. `workforce space run` uses a workspace ID or loads a linked workfile. A direct workfile invocation creates a detached workspace as described in Section 3.6.
+1. **Resolve the workspace.** The CLI connects to the server. The implicit local default supports on-demand startup. `workforce space run` uses a workspace ID or loads a linked workfile. A direct workfile invocation creates a detached workspace as described in Section 3.6.
 2. **Register the request.** The graph worker resolves and validates the selected node set, enrols nodes and edges, and associates the caller’s result subscription before any dispatch. It keeps the selection and completion state in memory for the duration of the request. Workforce has no run IDs or stored run objects.
 3. **Dispatch and monitor.** The engine launches runnable nodes with the current saved command and wrappers and the captured request settings, tracks their PIDs, captures stdout and stderr, and queues their results for the worker.
 4. **Publish node results.** The worker sets the node to `ran` on exit code zero or `fail` on a nonzero exit. It records the latest output and publishes a node event with the node ID, stdout, stderr, and process exit code. Both success and failure produce output events. A runner client prints the node identifier and sends each stream to the corresponding CLI output stream.

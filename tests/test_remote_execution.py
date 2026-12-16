@@ -25,23 +25,24 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", pythonpath)
     monkeypatch.setenv("WORKFORCE_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.delenv("TEXT", raising=False)
-    monkeypatch.setenv("server_only_probe", "server environment")
+    monkeypatch.setenv("SERVER_PROBE", "server environment")
     port = available_port()
     endpoint = f"http://127.0.0.1:{port}"
     server_directory = tmp_path / "server"
     client_directory = tmp_path / "client"
-    project_directory = tmp_path / "project"
+    project_directory = server_directory / "project"
     for path in (server_directory, client_directory, project_directory):
         path.mkdir()
     monkeypatch.chdir(server_directory)
     start_server(port=port)
-    monkeypatch.setenv("server_only_probe", "client environment")
+    monkeypatch.setenv("SERVER_PROBE", "client environment")
+    monkeypatch.setenv("PATH", r"C:\Windows\System32;C:\Windows")
     monkeypatch.setenv("WORKFORCE_URL", endpoint)
     monkeypatch.chdir(client_directory)
 
     child = project_directory / "child.wf"
     graph = nx.DiGraph()
-    graph.add_node("inside", command='printf "%s\\n" "$server_only_probe"; if [ -n "$TEXT" ]; then printf "%s\\n" "$TEXT"; fi')
+    graph.add_node("inside", command='printf "%s\\n" "$SERVER_PROBE"; if [ -n "$TEXT" ]; then printf "%s\\n" "$TEXT"; fi')
     workfile.save(graph, child)
     parent = project_directory / "parent.wf"
     graph = nx.DiGraph()
@@ -50,12 +51,12 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     before = parent.read_bytes()
 
     def invoke(*args):
-        return subprocess.run(args, capture_output=True, text=True, timeout=10)
+        return subprocess.run([sys.executable, "-m", "workforce", *args], capture_output=True, text=True, timeout=10)
 
     try:
-        result = invoke("workforce", "server", "load", str(child), "--name", "example")
+        result = invoke("server", "load", str(child), "--name", "example")
         assert result.returncode == 0, result.stderr
-        result = invoke("workforce", "space", "run", "example", "--TEXT", "works fine", "-o", "here.wf")
+        result = invoke("space", "run", "example", "--TEXT", "works fine", "--PATH", "/no-bash", "-o", "here.wf")
         assert result.returncode == 0, result.stderr
         assert result.stdout == "[inside]\nserver environment\nworks fine\n"
         linked_snapshot = server_directory / "here.wf"
@@ -66,15 +67,15 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         assert workfile.load(child).nodes["inside"]["status"] == "ran"
 
         absolute_snapshot = tmp_path / "absolute.wf"
-        result = invoke("workforce", "run", "example", "--output", str(absolute_snapshot))
+        result = invoke("run", "example", "--output", str(absolute_snapshot))
         assert result.returncode == 0, result.stderr
         assert workfile.load(absolute_snapshot).nodes["inside"] == saved_node
 
-        result = invoke("workforce", "run", "example", "--output", "../project/child.wf")
+        result = invoke("run", "example", "--output", "project/child.wf")
         assert result.returncode == 1
         assert "Output workfile must differ from the source" in result.stderr
 
-        result = invoke("../project/parent.wf", "-o", "snapshot.wf")
+        result = invoke("project/parent.wf", "-o", "snapshot.wf")
         assert result.returncode == 0, result.stderr
         assert "server environment" in result.stdout
         assert parent.read_bytes() == before
@@ -83,7 +84,7 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         assert str(snapshot) in result.stdout
         assert workfile.load(snapshot).nodes["outside"]["errcode"] == 0
     finally:
-        invoke("workforce", "server", "down")
+        invoke("server", "down")
 
 
 def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow, tmp_path, monkeypatch):
