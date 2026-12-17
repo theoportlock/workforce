@@ -101,9 +101,9 @@ Groups are an ordered list. Each ordinary group has an ID without whitespace and
 
 A workfile stores named shell templates in `wrappers`. Each group can list wrapper IDs in execution order. For a node that matches several groups, Workforce applies the groups and their assignments from inner to outer. Repeated assignments apply each time. An omitted `wrappers` or `groups` field represents an empty collection.
 
-Each template requires at least one literal `{}`. Every occurrence receives the same verbatim inner command. The template supplies any desired shell quotes. For example, `bash -c '{}'` passes a command without embedded single quotes as one argument. A multiline subshell with `{}` on its own line groups arbitrary shell commands without nesting quote contexts. Bash evaluates the substituted outer command. A node with no wrappers runs directly in Bash. A request can add an outermost layer with `--wrapper`.
+Each template requires at least one literal `{}`. Every occurrence receives the same verbatim inner command. The template supplies any desired shell quotes. The server passes the rendered command string to Python's `subprocess.Popen` with `shell=True`. The shell selected by Python interprets the syntax. A request can add an outermost layer with `--wrapper`.
 
-The CLI sends only workflow parameters supplied as explicit arguments such as `--INPUT results/test.tsv` or `--WORK=results/work`. The server resolves Bash using its own `PATH` and overlays the request parameters on its subprocess environment so wrappers and nodes can read them. Spaces, quotes, and newlines pass through as data.
+The CLI sends only workflow parameters supplied as explicit arguments such as `--INPUT results/test.tsv` or `--WORK=results/work`. The server overlays the request parameters on its subprocess environment so wrappers and nodes can read them. Spaces, quotes, and newlines pass through as data.
 
 On first enrollment, the worker records the request environment, working directory, and transient wrapper. An overlapping request uses those settings for shared nodes. At dispatch the worker reads the current saved node command and wrapper chain, so a queued node can pick up edits before it starts.
 

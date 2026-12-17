@@ -45,10 +45,10 @@ applying the result. The server records active PIDs in memory and returns node
 output through scoped Socket.IO subscriptions.
 
 At dispatch, the worker resolves the current saved node command and the ordered
-wrapper assignments of its groups. The server resolves Bash from its own
-``PATH`` and launches it with the server environment and the requested
-parameter overrides. Each wrapper receives the inner command verbatim at each
-literal ``{}`` placeholder.
+wrapper assignments of its groups. The server passes the rendered command to
+``subprocess.Popen`` with ``shell=True``, using the server environment and the
+requested parameter overrides. Each wrapper receives the inner command
+verbatim at each literal ``{}`` placeholder.
 The wrapper template supplies any shell quotes.
 The node log shows the rendered shell text and saves it alongside the result. On first enrollment the worker records the request environment,
 working directory, and any transient outer wrapper. A nested workfile uses

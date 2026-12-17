@@ -30,7 +30,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.006s\nuser\t0m0.006s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.002s\nuser\t0m0.001s\nsys\t0m0.001s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'echo hello > hello.txt'
@@ -43,7 +43,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.014s\nuser\t0m0.002s\nsys\t0m0.007s\n"
+    stderr: "\nreal\t0m0.003s\nuser\t0m0.003s\nsys\t0m0.000s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'touch example.txt'
@@ -58,7 +58,7 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.009s\nuser\t0m0.002s\nsys\t0m0.005s\n"
+    stderr: "\nreal\t0m0.005s\nuser\t0m0.002s\nsys\t0m0.003s\n"
     executed_command: |-
       time (
       cd ~/workforce; bash -c 'cat hello.txt world.txt \

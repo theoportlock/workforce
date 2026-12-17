@@ -17,8 +17,9 @@ Starting and loading work
 
 With the default endpoint, ``workforce open`` can start a local server and load
 the workfile for you. When no workspace resolves, it opens the server index.
-On Windows, put the ``bin`` directory of a native Bash installation such as
-Git for Windows first on the server's ``PATH`` before starting it.
+The Workforce server runs each command with Python's default subprocess shell,
+typically ``cmd.exe`` on Windows and ``/bin/sh`` on POSIX. Write commands and
+wrappers for that shell or invoke another interpreter explicitly.
 Use ``workforce server up --foreground`` to keep the server attached to the
 terminal and ``workforce server down`` to request shutdown. ``server start``
 and ``server stop`` are aliases.
@@ -148,7 +149,7 @@ selection, ``c`` resets every node. CLI operations use the same workspace.
    wf node reset --space analysis
 
 Use **Groups** in the editor to edit group membership and select a group
-for running or stopping. Use **Wrappers** to define reusable Bash templates
+for running or stopping. Use **Wrappers** to define reusable shell templates
 and assign them to groups in the **Groups** editor. Every literal ``{}``
 in a template receives the inner command. CLI runs can use ``--wrapper``
 to add an outer template for that run.

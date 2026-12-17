@@ -6,7 +6,7 @@ workforce
    :target: https://pypi.org/project/workforce/
    :alt: PyPI version
 
-Workforce builds and runs graphs of Bash commands stored in executable YAML
+Workforce builds and runs graphs of shell commands stored in executable YAML
 workfiles. Use the browser editor or CLI to edit and run a shared workspace.
 Blocking edges express prerequisites. Non-blocking edges support triggers and
 loops.
@@ -17,7 +17,7 @@ loops.
 Quick start
 -----------
 
-Use Python 3.10 or later and Bash. The Python package includes the browser
+Use Python 3.10 or later. The Python package includes the browser
 editor. Install Workforce, then create a workfile in a fresh directory and
 open it in the editor.
 

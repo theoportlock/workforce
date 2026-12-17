@@ -1,9 +1,36 @@
+import os
+import subprocess
+from unittest.mock import Mock
+
 from conftest import gate, wait_for
 from workforce import workfile
 
 
 def output(client):
     return {event["node_id"]: event for event in client.received("node_output")}
+
+
+def test_runner_passes_rendered_command_to_default_shell(workflow, monkeypatch, tmp_path):
+    if os.name == "nt":
+        command = "echo %PARAM%"
+        wrapper = "{}& exit /b 7"
+        monkeypatch.setenv("PATH", str(tmp_path))
+    else:
+        command = 'printf "%s\\n" "$PARAM"'
+        wrapper = "{}\nexit 7"
+    popen = Mock(wraps=subprocess.Popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+    graph = workflow({"A": command})
+    runner = graph.subscribe()
+    assert graph.run(runner, wrapper=wrapper, environment={"PARAM": "two words"}).status_code == 202
+    assert not runner.result()["ok"]
+
+    assert popen.call_args.args == (wrapper.replace("{}", command),)
+    assert popen.call_args.kwargs["shell"] is True
+    assert "executable" not in popen.call_args.kwargs
+    assert output(runner)["A"]["stdout"] == "two words\n"
+    assert output(runner)["A"]["errcode"] == 7
 
 
 def test_selected_nodes_share_one_subprocess_and_get_independent_results(workflow):
@@ -261,7 +288,7 @@ exit 7"""},
         runner,
         group="all",
         environment={"PARAM": "'quoted'"},
-        wrapper="set -o pipefail; (\n{}\n) 2>&1 | tail -n 4",
+        wrapper="bash <<'SCRIPT'\nset -o pipefail; (\n{}\n) 2>&1 | tail -n 4\nSCRIPT",
     ).status_code == 202
     assert not runner.result()["ok"]
     result = output(runner)["A"]
@@ -303,13 +330,16 @@ def test_log_keeps_rendered_timing_command_after_wrapper_changes(workflow, tmp_p
     from shlex import quote
 
     command = gate("release") + "; printf 'done'"
-    wrappers = {"workdir": f"cd {quote(str(tmp_path))}; (\n{{}}\n)", "time": "time (\n{}\n)"}
+    wrappers = {
+        "workdir": f"cd {quote(str(tmp_path))}; (\n{{}}\n)",
+        "time": "bash <<'SCRIPT'\ntime (\n{}\n)\nSCRIPT",
+    }
     graph = workflow(
         {"A": command},
         wrappers=wrappers,
         groups=[{"id": "all", "wrappers": ["workdir", "time"]}],
     )
-    expected = f"time (\ncd {quote(str(tmp_path))}; (\n{command}\n)\n)"
+    expected = f"bash <<'SCRIPT'\ntime (\ncd {quote(str(tmp_path))}; (\n{command}\n)\n)\nSCRIPT"
     runner = graph.subscribe()
     assert graph.run(runner).status_code == 202
     wait_for(lambda: graph.status("A") == "running")

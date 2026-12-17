@@ -1,7 +1,6 @@
 """Workspace-local selection scheduling and subprocess execution."""
 
 import os
-import shutil
 import signal
 import subprocess
 import threading
@@ -11,36 +10,6 @@ import networkx as nx
 
 from workforce.server.events import Event
 from workforce.workfile import group_members
-
-
-def _server_bash():
-    executable = shutil.which("bash.exe" if os.name == "nt" else "bash")
-    if executable is None:
-        raise FileNotFoundError("Bash is required on the Workforce server's PATH")
-    executable = os.path.abspath(executable)
-    if os.name == "nt":
-        system_root = os.environ.get("SystemRoot", r"C:\Windows")
-        launcher_directories = {
-            os.path.join(system_root, directory)
-            for directory in ("System32", "SysWOW64", "Sysnative")
-        }
-        if local_app_data := os.environ.get("LOCALAPPDATA"):
-            windows_apps = os.path.join(local_app_data, "Microsoft", "WindowsApps")
-            launcher_directories.update((
-                windows_apps,
-                os.path.join(windows_apps, "MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe"),
-            ))
-        launcher_paths = {os.path.normcase(os.path.realpath(path)) for path in launcher_directories}
-        executable_paths = {
-            os.path.normcase(os.path.realpath(os.path.dirname(executable))),
-            os.path.dirname(os.path.normcase(os.path.realpath(executable))),
-        }
-        if launcher_paths & executable_paths:
-            raise OSError(
-                "The Workforce server found the Windows WSL launcher. "
-                "Put a native Bash installation, such as Git Bash, first on the server's PATH"
-            )
-    return executable
 
 
 def wrapper_chain(graph, node):
@@ -263,7 +232,7 @@ class Scheduler:
             with task.lock:
                 if not task.cancelled:
                     task.process = subprocess.Popen(
-                        [_server_bash(), "-c", task.command], stdin=subprocess.DEVNULL,
+                        task.command, shell=True, stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                         encoding="utf-8", errors="replace", env={**os.environ, **settings.environment},
                         cwd=settings.directory,
