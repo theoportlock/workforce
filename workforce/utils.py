@@ -17,7 +17,6 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import signal
 import subprocess
 import time
 
@@ -27,48 +26,14 @@ RUN_LOCAL_ORIGIN_ENV = "_WORKFORCE_LOCAL_RUN_ORIGIN"
 # -----------------------------------------------------------------------------
 
 def compute_workspace_id(workfile_path: str, *, hash_length: int = 12) -> str:
-    """Compute deterministic workspace ID from absolute Workfile path.
-    
-    Normalizes paths to handle cross-OS and network share compatibility:
-    - Converts to absolute path
-    - Normalizes separators to forward slashes
-    - On Windows, strips drive letters for network paths (//server/share)
-    - Resolves symlinks to canonical path
-    
-    Args:
-        workfile_path: Path to the workflow file
-        hash_length: Number of hex characters to include (8 for older bookmarks)
-    
-    Returns:
-        Workspace ID in format ws_<hash>
-    """
-    # Get absolute path
+    """Hash the canonical workfile path, using eight hex digits for older bookmarks."""
     abs_path = os.path.abspath(workfile_path)
-    
-    # Resolve symlinks to get canonical path
     try:
         abs_path = os.path.realpath(abs_path)
     except (OSError, ValueError):
-        # If realpath fails (e.g., broken symlink), use abspath
         pass
-    
-    # Normalize path separators to forward slashes for cross-platform consistency
-    normalized_path = abs_path.replace(os.sep, '/')
-    
-    # On Windows, handle network paths by stripping drive letters from UNC paths
-    # \\server\share becomes //server/share for consistency
-    if sys.platform == 'win32' and normalized_path.startswith('//'):
-        # Already a UNC path, keep as-is
-        pass
-    elif sys.platform == 'win32' and len(normalized_path) > 1 and normalized_path[1] == ':':
-        # Local drive path like C:/path - keep as-is for now
-        # Could be enhanced to detect if it's a mapped network drive
-        pass
-    
-    # Compute hash of normalized path
-    path_bytes = normalized_path.encode("utf-8")
-    hash_hex = hashlib.sha256(path_bytes).hexdigest()[:hash_length]
-    return f"ws_{hash_hex}"
+    path_bytes = abs_path.replace(os.sep, "/").encode("utf-8")
+    return "ws_" + hashlib.sha256(path_bytes).hexdigest()[:hash_length]
 
 
 def workspace_url_segment(workspace_id: str) -> str:
@@ -123,34 +88,13 @@ def is_workspace_url(text: str) -> bool:
 
 
 def looks_like_url(text: str) -> bool:
-    r"""Check if text looks like a URL (but may not be valid).
-    
-    Distinguishes URLs from Windows file paths (C:\...).
-    """
+    """Recognize URL-like targets while allowing Windows paths with drive letters."""
     if not text:
         return False
-    
-    # Check for explicit URL schemes first
-    if text.startswith(('http://', 'https://')):
+    if text.startswith(("http://", "https://")) or "/workspace/" in text:
         return True
-    
-    # Check for /workspace/ endpoint
-    if '/workspace/' in text:
-        return True
-    
-    # Check for colon, but exclude Windows drive letters (C:, D:, etc.)
-    # Windows drive letters are single letters followed by colon at position 1
-    if ':' in text:
-        # If colon is at position 1 and text[0] is a single letter, it's a drive letter
-        colon_pos = text.find(':')
-        if colon_pos == 1 and text[0].isalpha():
-            # This is a Windows drive letter path (C:\...) or relative path with colon
-            # In URL context, we need host:port, so position 1 colon isn't a URL
-            return False
-        # Otherwise, it might be a URL with host:port
-        return True
-    
-    return False
+    colon = text.find(":")
+    return colon >= 0 and not (colon == 1 and text[0].isalpha())
 
 
 def get_workspace_url(workspace_id: str, endpoint: str = "") -> str:
@@ -297,6 +241,13 @@ def pid_file_path() -> str:
     return os.path.join(runtime_dir(), "server.pid")
 
 
+def _remove_pid_file():
+    try:
+        os.remove(pid_file_path())
+    except OSError:
+        pass
+
+
 def lock_file_path() -> str:
     return os.path.join(runtime_dir(), "server.lock")
 
@@ -327,47 +278,23 @@ def _read_pid_file() -> tuple[str, int, int] | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Check if a process with given PID is still alive.
-    
-    Handles both Unix and Windows platforms correctly:
-    - Returns False if pid is 0 (invalid/unknown)
-    - Unix: Uses os.kill(pid, 0) signal check
-    - Windows: Uses tasklist with very aggressive timeout
-    """
+    """Check process liveness using a signal probe or Windows tasklist."""
     if pid == 0:
-        # Invalid or unknown PID
         return False
-    
     try:
         if sys.platform != "win32":
-            # Unix: os.kill(pid, 0) checks liveness without killing
             os.kill(pid, 0)
             return True
-        else:
-            # Windows: Use tasklist with extremely short timeout
-            # tasklist can hang on some systems, so fail fast
-            try:
-                result = subprocess.run(
-                    ["tasklist", "/FI", f"PID eq {pid}"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=0.1
-                )
-                # tasklist returns 0 if process found, 1 if not
-                return result.returncode == 0
-            except subprocess.TimeoutExpired:
-                # Timeout is likely due to tasklist hang on bad PID
-                # Assume dead to speed up discovery
-                return False
-    except ProcessLookupError:
-        # Process doesn't exist
-        return False
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=0.1,
+        )
+        return result.returncode == 0
     except PermissionError:
-        # Process exists but we don't have permission to send signals
-        # On Unix, treat as alive since process clearly exists (we got permission error, not "not found")
         return True
     except Exception:
-        # Unknown error - assume dead to avoid false positives
         return False
 
 
@@ -377,8 +304,12 @@ def http_origin(host: str, port: int) -> str:
 
 
 def _server_responding(host: str, port: int, timeout: float = 0.1) -> bool:
+    return _workspaces_responding(http_origin(host, port), timeout)
+
+
+def _workspaces_responding(origin: str, timeout: float = 0.1) -> bool:
     try:
-        with urllib.request.urlopen(f"{http_origin(host, port)}/workspaces", timeout=timeout) as resp:
+        with urllib.request.urlopen(f"{origin}/workspaces", timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -441,42 +372,23 @@ def resolve_server(server_url: str | None = None, start_if_missing: bool = True,
     candidate = server_url or os.environ.get("WORKFORCE_SERVER_URL") or "http://127.0.0.1:5049"
     host, port, normalized = _normalize_server_url(candidate)
 
-    # Step 1: Quick check on the candidate URL (the one we're supposed to use)
-    try:
-        with urllib.request.urlopen(f"{candidate}/workspaces", timeout=0.1) as resp:
-            if resp.status == 200:
-                return candidate
-    except Exception:
-        pass
+    if _workspaces_responding(candidate):
+        return candidate
 
-    # Step 2: Try PID file lookup (registry)
-    pid_info = _read_pid_file()
+    pid_info = get_running_server()
     if pid_info:
-        pid_host, pid_port, pid = pid_info
-        pid_url = http_origin(pid_host, pid_port)
-        if _pid_alive(pid) and _server_responding(pid_host, pid_port):
-            return pid_url
-        try:
-            os.remove(pid_file_path())
-        except OSError:
-            pass
+        return http_origin(*pid_info[:2])
 
     if not start_if_missing:
         raise RuntimeError("Workforce server is not running")
 
     from workforce.server import start_server
 
-    # Step 3: Exponential backoff before starting new server to prevent concurrent starts
-    # This allows a second wf command to find the server started by the first one
-    for backoff_delay in [0.5, 1.0]:
+    # Give other Workforce processes time to finish starting the server.
+    for backoff_delay in (0.5, 1.0):
         time.sleep(backoff_delay)
-        # Quick recheck on candidate
-        try:
-            with urllib.request.urlopen(f"{candidate}/workspaces", timeout=0.1) as resp:
-                if resp.status == 200:
-                    return candidate
-        except Exception:
-            pass
+        if _workspaces_responding(candidate):
+            return candidate
 
     # Step 4: If port already in use, fail fast with guidance
     if is_port_in_use(port, host=host):
@@ -499,9 +411,5 @@ def get_running_server() -> tuple[str, int, int] | None:
         host, port, pid = info
         if _pid_alive(pid) and _server_responding(host, port):
             return info
-        # PID file points to dead process, clean it up
-        try:
-            os.remove(pid_file_path())
-        except OSError:
-            pass
+        _remove_pid_file()
     return None

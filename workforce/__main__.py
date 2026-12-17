@@ -431,21 +431,24 @@ def _status(args):
     target = _target(args, defaults=False)
     client = WorkspaceClient(args.server_url, target)
     workspace = client.resolve() if target else None
-    workspaces = [workspace] if workspace else client.list()
+    entries = [workspace] if workspace else client.list()
     print(client.origin)
-    print("WORKSPACE\tLINK\tWORKFILE")
-    for entry in sorted(workspaces, key=lambda item: item["workspace_id"]):
-        link = "detached" if entry.get("detached") else entry["link_status"]
-        print(f'{entry["workspace_id"]}\t{link}\t{entry["workfile_path"] or "-"}')
+    _print_workspaces(client, entries)
 
 
 def _list_workspaces(args):
     client = WorkspaceClient(args.server_url)
-    entries = client.list()
-    print("WORKSPACE\tLINK\tWORKFILE\tURL")
+    _print_workspaces(client, client.list(), show_url=True)
+
+
+def _print_workspaces(client, entries, *, show_url=False):
+    print("WORKSPACE\tLINK\tWORKFILE" + ("\tURL" if show_url else ""))
     for entry in sorted(entries, key=lambda item: item["workspace_id"]):
         link = "detached" if entry.get("detached") else entry["link_status"]
-        print(f'{entry["workspace_id"]}\t{link}\t{entry["workfile_path"] or "-"}\t{client.workspace_url(entry)}')
+        row = [entry["workspace_id"], link, entry["workfile_path"] or "-"]
+        if show_url:
+            row.append(client.workspace_url(entry))
+        print("\t".join(row))
 
 
 def _ps(args):

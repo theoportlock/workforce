@@ -201,6 +201,7 @@ def test_list_servers_with_explicit_url(tmp_path, monkeypatch, capsys):
     list_servers(server_url=server_url)
 
     output = capsys.readouterr().out
-    _, _, normalized_url = utils._normalize_server_url(server_url)
+    _, port, normalized_url = utils._normalize_server_url(server_url)
+    assert f"Workforce Server on port {port}" in output
     assert workspace_id in output
     assert normalized_url in output

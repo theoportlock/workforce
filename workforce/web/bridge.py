@@ -15,6 +15,31 @@ from workforce.utils import workspace_url_segment, _post
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_PROTOCOL_VERSIONS = {"1", "1.0"}
 
+_GET_ENDPOINTS = {"getGraph": "/get-graph", "getClients": "/clients"}
+_POST_ENDPOINTS = {
+    "addNode": ("/add-node", ("label",)),
+    "addEdge": ("/add-edge", ("source", "target")),
+    "removeEdge": ("/remove-edge", ("source", "target")),
+    "editEdgeType": ("/edit-edge-type", ()),
+    "removeNodeLogs": ("/remove-node-logs", ()),
+    "openNodeWorkfiles": ("/open-node-workfiles", ()),
+    "updateNodePosition": ("/edit-node-position", ("node_id", "x", "y")),
+    "updateNodeLabel": ("/edit-node-label", ("node_id", "label")),
+    "stopRuns": ("/stop", ()),
+}
+_CONFIGURATION_ENDPOINTS = {
+    "getWorkspaceInfo": ("/info", "GET"),
+    "addGroup": ("/groups", "POST"),
+    "reorderGroups": ("/group-order", "PUT"),
+    "addWrapper": ("/wrappers", "POST"),
+}
+_CONFIGURATION_ITEMS = {
+    "updateGroup": ("/groups", "PATCH", "group_id"),
+    "removeGroup": ("/groups", "DELETE", "group_id"),
+    "updateWrapper": ("/wrappers", "PUT", "wrapper_id", "template"),
+    "removeWrapper": ("/wrappers", "DELETE", "wrapper_id"),
+}
+
 
 class BridgeProtocolError(RuntimeError):
     """Raised when a bridge request is invalid."""
@@ -26,9 +51,6 @@ class WebBridge:
 
     server_url: str
     workspace_id: str
-
-    def __post_init__(self) -> None:
-        pass
 
     @property
     def workspace_url(self) -> str:
@@ -50,11 +72,7 @@ class WebBridge:
                 raise BridgeProtocolError("params must be an object")
             self._check_protocol_version(request.get("protocolVersion"))
 
-            handler = self._handlers().get(method)
-            if handler is None:
-                raise BridgeProtocolError(f"unsupported method: {method}")
-
-            result = handler(params)
+            result = self._dispatch(method, params)
             return {"id": request_id, "ok": True, "result": result}
         except Exception as exc:
             return {
@@ -80,58 +98,46 @@ class WebBridge:
                 f"Unsupported protocolVersion '{version_str}'. Supported versions: {supported}"
             )
 
-    def _handlers(self) -> dict[str, Any]:
-        return {
-            "getGraph": self._get_graph,
-            "getWorkspaceInfo": self._get_workspace_info,
+    def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method in _GET_ENDPOINTS:
+            return _get_json(self.workspace_url, _GET_ENDPOINTS[method])
+        if method in _POST_ENDPOINTS:
+            endpoint, required = _POST_ENDPOINTS[method]
+            self._require_params(method, params, *required)
+            return _post(self.workspace_url, endpoint, params)
+        if method in _CONFIGURATION_ENDPOINTS:
+            path, verb = _CONFIGURATION_ENDPOINTS[method]
+            return self._configuration_request(path, verb, params if verb != "GET" else None)
+        if method in _CONFIGURATION_ITEMS:
+            path, verb, identifier, *fields = _CONFIGURATION_ITEMS[method]
+            self._require_params(method, params, identifier, *fields)
+            segment = urllib.parse.quote(str(params[identifier]), safe="")
+            return self._configuration_request(f"{path}/{segment}", verb, params if verb != "DELETE" else None)
+
+        handler = {
             "updateWorkspaceInfo": self._update_workspace_info,
             "clientConnect": self._client_connect,
             "clientDisconnect": self._client_disconnect,
-            "addNode": self._add_node,
             "removeNode": self._remove_node,
-            "addEdge": self._add_edge,
-            "removeEdge": self._remove_edge,
-            "editEdgeType": self._edit_edge_type,
-            "updateNodePosition": self._update_node_position,
             "updateNodePositions": self._update_node_positions,
-            "updateNodeLabel": self._update_node_label,
             "updateNodeCommand": self._update_node_command,
             "updateStatus": self._update_status,
             "updateStatuses": self._update_statuses,
-            "removeNodeLogs": self._remove_node_logs,
-            "addWrapper": self._add_wrapper,
-            "updateWrapper": self._update_wrapper,
-            "removeWrapper": self._remove_wrapper,
             "runWorkflow": self._run_workflow,
             "getNodeLog": self._get_node_log,
             "saveWorkflowAs": self._save_workflow_as,
             "saveWorkflowAsDialog": self._save_workflow_as_dialog,
             "openWorkflow": self._open_workflow,
             "openWorkflowDialog": self._open_workflow_dialog,
-            "stopRuns": self._stop_runs,
-            "getClients": self._get_clients,
-            "addGroup": self._add_group,
-            "updateGroup": self._update_group,
-            "reorderGroups": self._reorder_groups,
-            "removeGroup": self._remove_group,
-            "openNodeWorkfiles": self._open_node_workfiles,
-        }
-
-    def _get_graph(self, params: dict[str, Any]) -> dict[str, Any]:
-        del params
-        return _get_json(self.workspace_url, "/get-graph")
-
-    def _get_workspace_info(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._configuration_request("/info", "GET")
+        }.get(method)
+        if handler is None:
+            raise BridgeProtocolError(f"unsupported method: {method}")
+        return handler(params)
 
     def _update_workspace_info(self, params: dict[str, Any]) -> dict[str, Any]:
         result = self._configuration_request("/info", "PATCH", params)
         self._update_workspace_from_result(result)
         return result
-
-    def _add_node(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("addNode", params, "label")
-        return _post(self.workspace_url, "/add-node", params)
 
     def _client_connect(self, params: dict[str, Any]) -> dict[str, Any]:
         socketio_sid = params.get("socketio_sid")
@@ -167,23 +173,6 @@ class WebBridge:
             self._require_params("removeNode", params, "node_id")
         return _post(self.workspace_url, "/remove-node", params)
 
-    def _add_edge(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("addEdge", params, "source", "target")
-        return _post(self.workspace_url, "/add-edge", params)
-
-    def _remove_edge(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("removeEdge", params, "source", "target")
-        return _post(self.workspace_url, "/remove-edge", params)
-
-    def _edit_edge_type(self, params: dict[str, Any]) -> dict[str, Any]:
-        return _post(self.workspace_url, "/edit-edge-type", params)
-
-    def _remove_node_logs(self, params: dict[str, Any]) -> dict[str, Any]:
-        return _post(self.workspace_url, "/remove-node-logs", params)
-
-    def _add_group(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._configuration_request("/groups", "POST", params)
-
     def _configuration_request(self, path, method, params=None):
         data = json.dumps(params).encode() if params is not None else None
         request = urllib.request.Request(
@@ -201,35 +190,11 @@ class WebBridge:
                 message = None
             raise BridgeProtocolError(message or str(error)) from error
 
-    def _update_group(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("updateGroup", params, "group_id")
-        group = urllib.parse.quote(str(params["group_id"]), safe="")
-        return self._configuration_request(f"/groups/{group}", "PATCH", params)
-
-    def _remove_group(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("removeGroup", params, "group_id")
-        group = urllib.parse.quote(str(params["group_id"]), safe="")
-        return self._configuration_request(f"/groups/{group}", "DELETE")
-
-    def _reorder_groups(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._configuration_request("/group-order", "PUT", params)
-
-    def _open_node_workfiles(self, params: dict[str, Any]) -> dict[str, Any]:
-        return _post(self.workspace_url, "/open-node-workfiles", params)
-
-    def _update_node_position(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("updateNodePosition", params, "node_id", "x", "y")
-        return _post(self.workspace_url, "/edit-node-position", params)
-
     def _update_node_positions(self, params: dict[str, Any]) -> dict[str, Any]:
         positions = params.get("positions")
         if not isinstance(positions, list) or not positions:
             raise BridgeProtocolError("updateNodePositions requires non-empty positions array")
         return _post(self.workspace_url, "/edit-node-positions", params)
-
-    def _update_node_label(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("updateNodeLabel", params, "node_id", "label")
-        return _post(self.workspace_url, "/edit-node-label", params)
 
     def _update_node_command(self, params: dict[str, Any]) -> dict[str, Any]:
         node_id = params.get("node_id")
@@ -239,13 +204,7 @@ class WebBridge:
         return _post(self.workspace_url, "/edit-node-command", {"node_id": node_id, "command": command})
 
     def _update_status(self, params: dict[str, Any]) -> dict[str, Any]:
-        element_type, element_id, value = self._coerce_single_status("updateStatus", params)
-        payload = {
-            "element_type": element_type,
-            "element_id": element_id,
-            "value": value,
-        }
-        return _post(self.workspace_url, "/edit-status", payload)
+        return _post(self.workspace_url, "/edit-status", self._coerce_single_status("updateStatus", params))
 
     def _update_statuses(self, params: dict[str, Any]) -> dict[str, Any]:
         updates = params.get("updates")
@@ -255,28 +214,8 @@ class WebBridge:
         for idx, update in enumerate(updates):
             if not isinstance(update, dict):
                 raise BridgeProtocolError(f"updateStatuses update at index {idx} must be an object")
-            element_type, element_id, value = self._coerce_single_status("updateStatuses", update)
-            normalized_updates.append(
-                {
-                    "element_type": element_type,
-                    "element_id": element_id,
-                    "value": value,
-                }
-            )
+            normalized_updates.append(self._coerce_single_status("updateStatuses", update))
         return _post(self.workspace_url, "/edit-statuses", {"updates": normalized_updates})
-
-    def _add_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._configuration_request("/wrappers", "POST", params)
-
-    def _update_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("updateWrapper", params, "wrapper_id", "template")
-        wrapper = urllib.parse.quote(str(params["wrapper_id"]), safe="")
-        return self._configuration_request(f"/wrappers/{wrapper}", "PUT", params)
-
-    def _remove_wrapper(self, params: dict[str, Any]) -> dict[str, Any]:
-        self._require_params("removeWrapper", params, "wrapper_id")
-        wrapper = urllib.parse.quote(str(params["wrapper_id"]), safe="")
-        return self._configuration_request(f"/wrappers/{wrapper}", "DELETE")
 
     def _run_workflow(self, params: dict[str, Any]) -> dict[str, Any]:
         wrapper = params.get("wrapper")
@@ -329,20 +268,13 @@ class WebBridge:
         if workspace_id:
             self.workspace_id = workspace_id
 
-    def _stop_runs(self, params: dict[str, Any]) -> dict[str, Any]:
-        return _post(self.workspace_url, "/stop", params)
-
-    def _get_clients(self, params: dict[str, Any]) -> dict[str, Any]:
-        del params
-        return _get_json(self.workspace_url, "/clients")
-
     def _require_params(self, method: str, params: dict[str, Any], *keys: str) -> None:
         missing = [key for key in keys if params.get(key) is None]
         if missing:
             joined = ", ".join(missing)
             raise BridgeProtocolError(f"{method} requires {joined}")
 
-    def _coerce_single_status(self, method: str, payload: dict[str, Any]) -> tuple[str, str, str]:
+    def _coerce_single_status(self, method: str, payload: dict[str, Any]) -> dict[str, str]:
         element_type = payload.get("element_type", payload.get("kind"))
         element_id = payload.get("element_id", payload.get("id"))
         value = payload.get("value", payload.get("status"))
@@ -352,7 +284,7 @@ class WebBridge:
             )
         if element_type not in {"node", "edge"}:
             raise BridgeProtocolError(f"{method} element_type/kind must be 'node' or 'edge'")
-        return str(element_type), str(element_id), str(value)
+        return {"element_type": str(element_type), "element_id": str(element_id), "value": str(value)}
 
 
 def make_event_envelope(event: str, payload: dict[str, Any], workspace_id: str, ts: float) -> dict[str, Any]:

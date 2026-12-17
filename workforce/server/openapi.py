@@ -60,159 +60,125 @@ def query(name, description, schema=STRING):
 
 
 ERROR = {"type": "object", "required": ["error"], "properties": {"error": STRING}}
+
+
+def operation(summary, success, *, schema=None, errors=None, **fields):
+    code, description = success
+    return {
+        "summary": summary,
+        "responses": {
+            str(code): response(description, schema),
+            **{str(status): response(message, ERROR) for status, message in (errors or {}).items()},
+        },
+        **fields,
+    }
+
+
+def workspace_path(**methods):
+    return {"parameters": [WORKSPACE_PATH], **methods}
+
+
 WORKSPACE_API = {
     "openapi": "3.1.0",
     "info": {"title": "Workforce Workspace API", "version": "2.1"},
     "paths": {
-        "/workspaces": {
-            "get": {
-                "summary": "List or resolve registered workspaces",
-                "parameters": [
-                    query("path", "Workfile path on the server filesystem."),
-                    query("id", "Workspace ID. Used as a fallback if a supplied path is unlinked."),
-                    query("processes", "Include queued and running nodes when set to 1.", {"enum": ["1"]}),
-                ],
-                "responses": {
-                    "200": response("Workspace list", {
-                        "type": "object",
-                        "properties": {
-                            "server": {"type": "object"},
-                            "workspaces": {"type": "array", "items": WORKSPACE},
-                        },
-                    }),
-                    "404": response("The requested workspace is unloaded.", ERROR),
-                },
-            }
-        },
-        "/workspace/register": {
-            "post": {
-                "summary": "Register an existing linked YAML workfile",
-                "description": "Use the supplied name, the YAML name, or an ID derived from the workfile path.",
-                "requestBody": body({
-                    "path": STRING,
-                    "name": {"type": ["string", "null"]},
-                    "autounload": BOOLEAN,
-                    "reuse": {"type": "boolean", "default": False},
-                }, ("path",)),
-                "responses": {
-                    "200": response("Registered workspace", WORKSPACE),
-                    "400": response("Invalid workfile or workspace ID", ERROR),
-                    "404": response("Workfile not found", ERROR),
-                    "409": response("The workfile or workspace ID is already registered", ERROR),
-                },
-            }
-        },
-        "/workspace/new": {
-            "post": {
-                "summary": "Create an empty workspace",
-                "description": "Supply a name for an unlinked workspace or a path for a new YAML workfile with an optional name.",
-                "requestBody": body({"name": STRING, "path": STRING}),
-                "responses": {
-                    "201": response("Created workspace", WORKSPACE),
-                    "400": response("Invalid name or path", ERROR),
-                    "409": response("Workspace ID or workfile already exists", ERROR),
-                },
-            }
-        },
-        "/workspace/{workspace}": {
-            "parameters": [WORKSPACE_PATH],
-            "delete": {
-                "summary": "Unload an idle workspace",
-                "responses": {
-                    "200": response("Workspace unloaded"),
-                    "404": response("Workspace not found", ERROR),
-                    "409": response("Workspace has active runs", ERROR),
-                },
+        "/workspaces": {"get": operation(
+            "List or resolve registered workspaces", (200, "Workspace list"),
+            parameters=[
+                query("path", "Workfile path on the server filesystem."),
+                query("id", "Workspace ID. Used as a fallback if a supplied path is unlinked."),
+                query("processes", "Include queued and running nodes when set to 1.", {"enum": ["1"]}),
+            ],
+            schema={"type": "object", "properties": {
+                "server": {"type": "object"}, "workspaces": {"type": "array", "items": WORKSPACE},
+            }},
+            errors={404: "The requested workspace is unloaded."},
+        )},
+        "/workspace/register": {"post": operation(
+            "Register an existing linked YAML workfile", (200, "Registered workspace"),
+            description="Use the supplied name, the YAML name, or an ID derived from the workfile path.",
+            requestBody=body({
+                "path": STRING, "name": {"type": ["string", "null"]}, "autounload": BOOLEAN,
+                "reuse": {"type": "boolean", "default": False},
+            }, ("path",)),
+            schema=WORKSPACE,
+            errors={
+                400: "Invalid workfile or workspace ID", 404: "Workfile not found",
+                409: "The workfile or workspace ID is already registered",
             },
-        },
-        "/workspace/{workspace}/save-as": {
-            "parameters": [WORKSPACE_PATH],
-            "post": {
-                "summary": "Save and relink a workspace",
-                "requestBody": body({"new_path": STRING, "force": BOOLEAN}, ("new_path",)),
-                "responses": {
-                    "200": response("Saved workspace with its original ID", WORKSPACE),
-                    "400": response("The workfile could not be written", ERROR),
-                    "404": response("Workspace not found", ERROR),
-                    "409": response("Path is already linked or the file exists and force is false", ERROR),
-                },
+        )},
+        "/workspace/new": {"post": operation(
+            "Create an empty workspace", (201, "Created workspace"),
+            description="Supply a name for an unlinked workspace or a path for a new YAML workfile with an optional name.",
+            requestBody=body({"name": STRING, "path": STRING}),
+            schema=WORKSPACE,
+            errors={400: "Invalid name or path", 409: "Workspace ID or workfile already exists"},
+        )},
+        "/workspace/{workspace}": workspace_path(delete=operation(
+            "Unload an idle workspace", (200, "Workspace unloaded"),
+            errors={404: "Workspace not found", 409: "Workspace has active runs"},
+        )),
+        "/workspace/{workspace}/save-as": workspace_path(post=operation(
+            "Save and relink a workspace", (200, "Saved workspace with its original ID"),
+            requestBody=body({"new_path": STRING, "force": BOOLEAN}, ("new_path",)),
+            schema=WORKSPACE,
+            errors={
+                400: "The workfile could not be written", 404: "Workspace not found",
+                409: "Path is already linked or the file exists and force is false",
             },
-        },
-        "/workspace/{workspace}/info": {
-            "parameters": [WORKSPACE_PATH],
-            "get": {
-                "summary": "Read workspace metadata and its current ID",
-                "responses": {
-                    "200": response("Workspace info", INFO),
-                    "404": response("Workspace not found", ERROR),
-                },
-            },
-            "patch": {
-                "summary": "Save workflow name and help",
-                "description": (
+        )),
+        "/workspace/{workspace}/info": workspace_path(
+            get=operation(
+                "Read workspace metadata and its current ID", (200, "Workspace info"),
+                schema=INFO, errors={404: "Workspace not found"},
+            ),
+            patch=operation(
+                "Save workflow name and help", (200, "Saved workspace info"),
+                description=(
                     "Send either or both fields. Null clears a linked workfile name and restores its path-based ID. "
                     "An empty help string clears the help text. A name change takes effect immediately."
                 ),
-                "requestBody": body(INFO_FIELDS),
-                "responses": {
-                    "200": response("Saved workspace info", INFO),
-                    "400": response("Invalid metadata or unwritable workfile", ERROR),
-                    "404": response("Workspace not found", ERROR),
-                    "409": response("Workspace ID already loaded or workspace is detached", ERROR),
+                requestBody=body(INFO_FIELDS),
+                schema=INFO,
+                errors={
+                    400: "Invalid metadata or unwritable workfile", 404: "Workspace not found",
+                    409: "Workspace ID already loaded or workspace is detached",
                 },
+            ),
+        ),
+        "/workspace/{workspace}/run": workspace_path(post=operation(
+            "Enrol a linked workspace selection", (202, "Selection accepted"),
+            description=(
+                "Use nodes, group, or the intersection of the supplied from and until boundaries. "
+                "Supply the Socket.IO SID of a joined subscriber to receive node_output and run_complete."
+            ),
+            requestBody=body(RUN),
+            errors={
+                400: "Invalid selection, settings, output path, or subscription",
+                404: "Workspace not found", 409: "This subscriber already awaits a result",
             },
-        },
-        "/workspace/{workspace}/run": {
-            "parameters": [WORKSPACE_PATH],
-            "post": {
-                "summary": "Enrol a linked workspace selection",
-                "description": (
-                    "Use nodes, group, or the intersection of the supplied from and until boundaries. "
-                    "Supply the Socket.IO SID of a joined subscriber to receive node_output and run_complete."
-                ),
-                "requestBody": body(RUN),
-                "responses": {
-                    "202": response("Selection accepted"),
-                    "400": response("Invalid selection, settings, output path, or subscription", ERROR),
-                    "404": response("Workspace not found", ERROR),
-                    "409": response("This subscriber already awaits a result", ERROR),
-                },
+        )),
+        "/workspace/detached/run": {"post": operation(
+            "Run a YAML workfile in a temporary workspace", (202, "Detached selection accepted"),
+            description=(
+                "Source and output paths refer to the server filesystem. "
+                "Use the supplied name, the YAML name, or a temporary ID."
+            ),
+            requestBody=body({**RUN, "source": STRING, "name": STRING}, ("source", "socketio_sid")),
+            errors={
+                400: "Invalid source, selection, output path, or subscription",
+                404: "Source workfile not found", 409: "Workspace ID already loaded",
             },
-        },
-        "/workspace/detached/run": {
-            "post": {
-                "summary": "Run a YAML workfile in a temporary workspace",
-                "description": (
-                    "Source and output paths refer to the server filesystem. "
-                    "Use the supplied name, the YAML name, or a temporary ID."
-                ),
-                "requestBody": body({**RUN, "source": STRING, "name": STRING},
-                                    ("source", "socketio_sid")),
-                "responses": {
-                    "202": response("Detached selection accepted"),
-                    "400": response("Invalid source, selection, output path, or subscription", ERROR),
-                    "404": response("Source workfile not found", ERROR),
-                    "409": response("Workspace ID already loaded", ERROR),
-                },
-            },
-        },
-        "/workspace/{workspace}/stop": {
-            "parameters": [WORKSPACE_PATH],
-            "post": {
-                "summary": "Stop subprocesses and optionally cancel queued work for selected nodes",
-                "requestBody": body({**SELECTION, "cancel_queued": BOOLEAN}),
-                "responses": {"200": response("Stop results"), "400": response("Invalid selection", ERROR)},
-            },
-        },
-        "/server/shutdown": {
-            "post": {
-                "summary": "Request shutdown of the selected server",
-                "responses": {
-                    "202": response("Shutdown accepted"),
-                    "503": response("The current server does not support shutdown", ERROR),
-                },
-            }
-        },
+        )},
+        "/workspace/{workspace}/stop": workspace_path(post=operation(
+            "Stop subprocesses and optionally cancel queued work for selected nodes", (200, "Stop results"),
+            requestBody=body({**SELECTION, "cancel_queued": BOOLEAN}),
+            errors={400: "Invalid selection"},
+        )),
+        "/server/shutdown": {"post": operation(
+            "Request shutdown of the selected server", (202, "Shutdown accepted"),
+            errors={503: "The current server does not support shutdown"},
+        )},
     },
     "components": {
         "schemas": {
@@ -254,9 +220,7 @@ for suffix, summary in {
         parameters = [*parameters, {"in": "path", "name": "node_id", "required": True, "schema": STRING}]
     WORKSPACE_API["paths"][f"/workspace/{{workspace}}/{suffix}"] = {
         "parameters": parameters,
-        "get": {"summary": summary, "responses": {
-            "200": response(summary), "404": response("Workspace or node not found", ERROR),
-        }},
+        "get": operation(summary, (200, summary), errors={404: "Workspace or node not found"}),
     }
 
 for suffix, summary, properties in (
@@ -292,16 +256,11 @@ for suffix, summary, properties in (
     route = WORKSPACE_API["paths"].setdefault(
         f"/workspace/{{workspace}}/{suffix}", {"parameters": [WORKSPACE_PATH]},
     )
-    route["post"] = {
-        "summary": summary,
-        "requestBody": body(properties),
-        "responses": {
-            "200": response("Request completed"),
-            "400": response("Invalid input", ERROR),
-            "404": response("Workspace or graph element not found", ERROR),
-            "409": response("ID or edge already exists", ERROR),
-        },
-    }
+    route["post"] = operation(
+        summary, (200, "Request completed"), requestBody=body(properties),
+        errors={400: "Invalid input", 404: "Workspace or graph element not found", 409: "ID or edge already exists"},
+    )
+
 
 WORKSPACE_API["paths"]["/workspace/{workspace}/groups/{group_id}"] = {
     "parameters": [WORKSPACE_PATH, {"in": "path", "name": "group_id", "required": True, "schema": STRING}],
@@ -312,15 +271,12 @@ WORKSPACE_API["paths"]["/workspace/{workspace}/groups/{group_id}"] = {
 
 
 def configuration_operation(summary, properties=None, required=()):
-    operation = {"summary": summary, "responses": {
-        "200": response("Request completed"),
-        "400": response("Invalid input", ERROR),
-        "404": response("Workspace or graph element not found", ERROR),
-        "409": response("Configuration conflict", ERROR),
-    }}
-    if properties is not None:
-        operation["requestBody"] = body(properties, required)
-    return operation
+    fields = {} if properties is None else {"requestBody": body(properties, required)}
+    return operation(
+        summary, (200, "Request completed"),
+        errors={400: "Invalid input", 404: "Workspace or graph element not found", 409: "Configuration conflict"},
+        **fields,
+    )
 
 
 paths = WORKSPACE_API["paths"]

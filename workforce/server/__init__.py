@@ -1,10 +1,9 @@
+import json
 import os
-import platform
 import signal
 import subprocess
 import urllib.request
 import urllib.error
-import urllib.parse
 import time
 import socket
 import sys
@@ -218,80 +217,45 @@ def _cache_root() -> str:
 
 
 def _cycle_workspace_caches(max_cache_size_mb: int = 500, max_age_days: int = 7):
-    """Clean old or excess workspace caches to prevent unbounded disk growth.
-
-    Removes:
-    - Individual workspace caches older than max_age_days
-    - Workspace caches when total size exceeds max_cache_size_mb (removes oldest first)
-    """
+    """Remove expired caches, then evict the oldest until under the size limit."""
     root = _cache_root()
     if not os.path.exists(root):
-        return  # No cache to clean yet
+        return
 
     try:
         entries = []
-        total_size = 0
-        current_time = time.time()
+        now = time.time()
+        for name in os.listdir(root):
+            path = os.path.join(root, name)
+            if os.path.isdir(path):
+                try:
+                    size = sum(
+                        os.path.getsize(os.path.join(directory, filename))
+                        for directory, _, filenames in os.walk(path)
+                        for filename in filenames
+                    )
+                    entries.append((os.path.getmtime(path), size, path))
+                except OSError:
+                    pass
 
-        # Collect cache entries with size and mtime
-        for entry in os.listdir(root):
-            full_path = os.path.join(root, entry)
-            if not os.path.isdir(full_path):
-                continue
-
+        total_size = sum(size for _, size, _ in entries)
+        max_size = max_cache_size_mb * 1024 * 1024
+        for mtime, size, path in sorted(entries, key=lambda entry: entry[0]):
+            age = (now - mtime) / 86400
+            if age > max_age_days:
+                reason = f"old cache {os.path.basename(path)} (age: {age:.1f} days)"
+            elif total_size > max_size:
+                reason = f"cache {os.path.basename(path)} to stay under size limit ({size / 1024 / 1024:.1f} MB)"
+            else:
+                break
             try:
-                # Get directory size
-                size = sum(
-                    os.path.getsize(os.path.join(dirpath, filename))
-                    for dirpath, dirnames, filenames in os.walk(full_path)
-                    for filename in filenames
-                )
-                mtime = os.path.getmtime(full_path)
-                age_days = (current_time - mtime) / (24 * 3600)
-
-                entries.append(
-                    {
-                        "name": entry,
-                        "path": full_path,
-                        "size": size,
-                        "mtime": mtime,
-                        "age_days": age_days,
-                    }
-                )
-                total_size += size
-            except OSError:
-                pass
-
-        # Remove caches older than max_age_days
-        for entry in entries:
-            if entry["age_days"] > max_age_days:
-                try:
-                    shutil.rmtree(entry["path"], ignore_errors=True)
-                    log.info(
-                        f"Removed old cache {entry['name']} (age: {entry['age_days']:.1f} days)"
-                    )
-                    total_size -= entry["size"]
-                except Exception as e:
-                    log.warning(f"Failed to remove old cache {entry['name']}: {e}")
-
-        # If still over size limit, remove oldest caches
-        max_size_bytes = max_cache_size_mb * 1024 * 1024
-        if total_size > max_size_bytes:
-            # Sort by mtime (oldest first)
-            entries.sort(key=lambda x: x["mtime"])
-            for entry in entries:
-                if total_size <= max_size_bytes:
-                    break
-                try:
-                    shutil.rmtree(entry["path"], ignore_errors=True)
-                    log.info(
-                        f"Removed cache {entry['name']} to stay under size limit ({entry['size'] / 1024 / 1024:.1f} MB)"
-                    )
-                    total_size -= entry["size"]
-                except Exception as e:
-                    log.warning(f"Failed to remove cache {entry['name']}: {e}")
-    except Exception as e:
-        log.warning(f"Error cycling workspace caches: {e}")
+                shutil.rmtree(path, ignore_errors=True)
+                log.info("Removed %s", reason)
+                total_size -= size
+            except Exception as error:
+                log.warning("Failed to remove %s: %s", path, error)
+    except Exception as error:
+        log.warning("Error cycling workspace caches: %s", error)
 
 
 def _clear_all_caches():
@@ -332,10 +296,7 @@ def _is_compatible_server(host: str, port: int) -> bool:
         with opener.open(url, timeout=1) as resp:
             if resp.status != 200:
                 return False
-            # Basic schema check
-            import json
-
-            data = json.loads(resp.read().decode("utf-8"))
+            data = json.load(resp)
             return "workspaces" in data
     except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError):
         return False
@@ -355,29 +316,16 @@ def start_server(
     skip_lock = os.environ.get("WORKFORCE_SKIP_LOCK", "0") in ("1", "true", "True")
     pid_info = _read_pid_file()
 
-    # If PID file exists and process is NOT alive, clean it up
-    if pid_info and not _pid_alive(pid_info[2]):
-        try:
-            os.remove(_pid_file())
-        except OSError:
-            pass
-        pid_info = None  # Treat as no PID file now
-
-    # If PID file exists and process IS alive, ensure it's a compatible server
-    if pid_info and _pid_alive(pid_info[2]):
+    if pid_info:
         existing_host, existing_port, existing_pid = pid_info
-        if _is_compatible_server(existing_host, existing_port):
+        if _pid_alive(existing_pid) and _is_compatible_server(existing_host, existing_port):
             if port != existing_port:
                 raise RuntimeError(f"A local Workforce server is already running on port {existing_port}")
             print(
                 f"Server already running on http://{existing_host}:{existing_port} (pid {existing_pid})"
             )
             return
-        try:
-            os.remove(_pid_file())
-        except OSError:
-            pass
-        pid_info = None
+        utils._remove_pid_file()
 
     lock_acquired = True if skip_lock else _acquire_lock()
     if not lock_acquired:
@@ -525,10 +473,7 @@ def stop_server():
     host, port, pid = pid_info
     if not _pid_alive(pid):
         log.info("Server pid not alive; cleaning up artifacts")
-        try:
-            os.remove(_pid_file())
-        except OSError:
-            pass
+        utils._remove_pid_file()
         _clear_all_caches()
         _release_lock()
         return
@@ -558,143 +503,94 @@ def stop_server():
     else:
         log.info("Server stopped")
 
-    try:
-        os.remove(_pid_file())
-    except OSError:
-        pass
+    utils._remove_pid_file()
     _release_lock()
     _clear_all_caches()
 
 
 def list_servers(server_url: str | None = None):
-    """List active workspace contexts with connection URLs.
-
-    When server_url is provided, query that endpoint directly (no PID checks).
-    Otherwise, use PID file discovery; if no server is running, print guidance.
-    """
+    """List active workspace contexts with connection URLs."""
     if server_url:
-        host, port, base_url = utils._normalize_server_url(server_url)
+        _, bind_port, base_url = utils._normalize_server_url(server_url)
         pid = 0
     else:
         pid_info = _read_pid_file()
-
-        # Try PID file first
-        if pid_info and _pid_alive(pid_info[2]):
-            host, port, pid = pid_info
-            base_url = f"http://{host}:{port}"
-        else:
-            # Clean up stale PID file
+        if not pid_info or not _pid_alive(pid_info[2]):
             if pid_info:
-                try:
-                    os.remove(_pid_file())
-                except OSError:
-                    pass
-
-            # No server running on default port - offer to start one
+                utils._remove_pid_file()
             print("Server is not running.")
             print("Start the server with: wf server start")
             return
+        host, port, pid = pid_info
+        base_url = f"http://{host}:{port}"
 
     try:
-        import json
-        import socket
+        with urllib.request.urlopen(f"{base_url}/workspaces", timeout=2) as response:
+            data = json.load(response)
+        workspaces = data.get("workspaces", [])
+        access = {"": base_url}
+        warn_local = False
+        if not server_url:
+            bind = data.get("server", {})
+            bind_host, bind_port = bind.get("host") or host, int(bind.get("port") or port)
+            lan_enabled = bind.get("lan_enabled", bind_host not in ("127.0.0.1", "localhost"))
+            local_ip = _lan_address()
+            bound_to_all = lan_enabled or bind_host in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0")
+            warn_local = not bound_to_all and bind_host in ("127.0.0.1", "localhost")
+            if local_ip and bound_to_all:
+                access = {
+                    "Local": f"http://127.0.0.1:{bind_port}",
+                    "LAN": f"http://{local_ip}:{bind_port}",
+                }
 
-        url = f"{base_url}/workspaces"
-        with urllib.request.urlopen(url, timeout=2) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            workspaces = data.get("workspaces", [])
-            server_info = data.get("server", {})
+        rule = "=" * 80
+        identity = f"Workforce Server (pid {pid})" if pid > 0 else "Workforce Server"
+        print(rule, f"{identity} on port {bind_port}", rule, sep="\n")
+        if "" in access:
+            print(f"\n📍 Access URL: {base_url}")
+            if warn_local:
+                print("   ⚠️  Server bound to localhost only (not accessible from LAN)")
+                print("   To enable LAN access: wf server stop && wf server start --host 0.0.0.0")
+        else:
+            print("\n📍 Access URLs:")
+            for label, url in access.items():
+                print(f"  {label + ':':<10}{url}")
 
-            if server_url:
-                bind_host, bind_port = host, port
-                local_ips = []
-                bound_to_all = False
+        if not workspaces:
+            print("\n📂 No active workspaces")
+            print("   Open a workflow with: wf web")
+            return
+
+        print(f"\n📂 Active Workspaces ({len(workspaces)}):")
+        print("-" * 80)
+        for workspace in workspaces:
+            workspace_id = workspace["workspace_id"]
+            clients = workspace.get("clients", {}) or {}
+            web, runner = clients.get("web", 0), clients.get("runner", 0)
+            print(f"\n  Workspace: {workspace_id}")
+            print(f"  File:      {workspace['workfile_path']}")
+            print(f"  Clients:   {web + runner} (Web: {web}, Runner: {runner})")
+            suffix = f"/workspace/{workspace_id}"
+            if "" in access:
+                print(f"  URL:       {base_url}{suffix}")
             else:
-                bind_host = server_info.get("host") or host
-                bind_port = int(server_info.get("port") or port)
-                lan_enabled = bool(
-                    server_info.get(
-                        "lan_enabled", bind_host not in ("127.0.0.1", "localhost")
-                    )
-                )
+                print("  URLs:")
+                for label, url in access.items():
+                    print(f"    {label + ':':<9}{url}{suffix}")
+        print("\n" + rule)
+    except Exception as error:
+        print(f"Error communicating with server: {error}")
 
-                local_ips = []
-                try:
-                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    s.connect(("8.8.8.8", 80))
-                    ip = s.getsockname()[0]
-                    s.close()
-                    if ip != "127.0.0.1" and not ip.startswith("127."):
-                        local_ips.append(ip)
-                except:
-                    pass
 
-                bound_to_all = lan_enabled or bind_host in (
-                    "0.0.0.0",
-                    "::",
-                    "0:0:0:0:0:0:0:0",
-                )
-
-            print("=" * 80)
-            if pid > 0:
-                print(f"Workforce Server (pid {pid}) on port {bind_port}")
-            else:
-                print(f"Workforce Server on port {bind_port}")
-            print("=" * 80)
-
-            if server_url:
-                print(f"\n📍 Access URL: {base_url}")
-            elif bound_to_all and local_ips:
-                print("\n📍 Access URLs:")
-                print(f"  Local:    http://127.0.0.1:{bind_port}")
-                for ip in local_ips:
-                    print(f"  LAN:      http://{ip}:{bind_port}")
-            else:
-                print(f"\n📍 Access URL: http://{host}:{bind_port}")
-                if not bound_to_all:
-                    print(
-                        "   ⚠️  Server bound to localhost only (not accessible from LAN)"
-                    )
-                    print(
-                        "   To enable LAN access: wf server stop && wf server start --host 0.0.0.0"
-                    )
-
-            if not workspaces:
-                print("\n📂 No active workspaces")
-                print("   Open a workflow with: wf web")
-                return
-
-            print(f"\n📂 Active Workspaces ({len(workspaces)}):")
-            print("-" * 80)
-
-            for ws in workspaces:
-                ws_id = ws["workspace_id"]
-                ws_path = ws["workfile_path"]
-                clients = ws.get("clients", {}) or {}
-                client_count = clients.get("web", 0) + clients.get("runner", 0)
-
-                print(f"\n  Workspace: {ws_id}")
-                print(f"  File:      {ws_path}")
-                print(
-                    f"  Clients:   {client_count} (Web: {clients.get('web', 0)}, Runner: {clients.get('runner', 0)})"
-                )
-
-                if server_url:
-                    print(f"  URL:       {base_url}/workspace/{ws_id}")
-                elif bound_to_all and local_ips:
-                    print("  URLs:")
-                    print(
-                        f"    Local:   http://127.0.0.1:{bind_port}/workspace/{ws_id}"
-                    )
-                    for ip in local_ips:
-                        print(f"    LAN:     http://{ip}:{bind_port}/workspace/{ws_id}")
-                else:
-                    print(f"  URL:       http://{host}:{bind_port}/workspace/{ws_id}")
-
-            print("\n" + "=" * 80)
-
-    except Exception as e:
-        print(f"Error communicating with server: {e}")
+def _lan_address():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            address = probe.getsockname()[0]
+            if not address.startswith("127."):
+                return address
+    except OSError:
+        return None
 
 
 # CLI shims

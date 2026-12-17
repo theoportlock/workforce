@@ -72,6 +72,7 @@ built as part of normal package installation.
 Edit the homepage in ``frontend/src/pages/HomePage.tsx`` and the workspace
 editor in ``frontend/src/App.tsx``. Both use the same Vite build.
 
+Use Node.js 20.19 or later in the 20.x series, or Node.js 22.12 or later.
 Install dependencies with ``npm ci`` in ``frontend/``, then run
 ``bash build-frontend.sh`` from the repository root. This builds both pages
 and copies the generated files into ``workforce/web/static/``. Include those

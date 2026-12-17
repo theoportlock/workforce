@@ -14,11 +14,8 @@ groups:
   - cf7bb102-eb38-442a-bbdf-6a688802514a
   - db544d08-ecf3-4c3b-85dd-048a7a211bd8
   wrappers:
-  - workdir
   - time
-- id: just_a_test
-  nodes:
-  - node-1797412053705-193nl
+- id: all
   wrappers:
   - workdir
 nodes:
@@ -30,24 +27,24 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.002s\nuser\t0m0.001s\nsys\t0m0.001s\n"
+    stderr: "\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n"
     executed_command: |-
-      time (
-      cd ~/workforce; bash -c 'echo hello > hello.txt'
-      )
+      cd ~/workforce; bash -c 'time (
+      echo hello > hello.txt
+      )'
   cf7bb102-eb38-442a-bbdf-6a688802514a:
     command: touch example.txt
     pos:
-      x: 119.1602915058408
+      x: 121.36886858213185
       y: 163.90809638212838
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.003s\nuser\t0m0.003s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.009s\nuser\t0m0.000s\nsys\t0m0.007s\n"
     executed_command: |-
-      time (
-      cd ~/workforce; bash -c 'touch example.txt'
-      )
+      cd ~/workforce; bash -c 'time (
+      touch example.txt
+      )'
   db544d08-ecf3-4c3b-85dd-048a7a211bd8:
     command: |-
       cat hello.txt world.txt \
@@ -58,12 +55,12 @@ nodes:
     status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.005s\nuser\t0m0.002s\nsys\t0m0.003s\n"
+    stderr: "\nreal\t0m0.004s\nuser\t0m0.001s\nsys\t0m0.002s\n"
     executed_command: |-
-      time (
-      cd ~/workforce; bash -c 'cat hello.txt world.txt \
-        > example.txt'
-      )
+      cd ~/workforce; bash -c 'time (
+      cat hello.txt world.txt \
+        > example.txt
+      )'
   3955c2d4-4d4d-4f5b-8d95-133a2bedd081:
     command: echo world > world.txt
     pos:
@@ -73,7 +70,7 @@ nodes:
     errcode: 0
     stdout: ''
     stderr: ''
-    executed_command: echo world > world.txt
+    executed_command: cd ~/workforce; bash -c 'echo world > world.txt'
   node-1797369171457-8hjj1:
     command: rm hello.txt example.txt world.txt
     pos:
@@ -83,7 +80,7 @@ nodes:
     errcode: 0
     stdout: ''
     stderr: ''
-    executed_command: rm hello.txt example.txt world.txt
+    executed_command: cd ~/workforce; bash -c 'rm hello.txt example.txt world.txt'
   node-1797412053705-193nl:
     command: echo $TEXT
     pos:

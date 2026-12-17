@@ -465,14 +465,15 @@ def register_routes(app):
 
         return jsonify(workspaces.submit(ctx, apply))
 
-    @app.post("/workspace/<workspace_id>/edit-node-position")
-    def edit_node_position(workspace_id):
-        data = _json_object()
-        return mutate(edit.edit_node_positions_in_graph, [data], event="position")
-
+    @app.post(
+        "/workspace/<workspace_id>/edit-node-position",
+        defaults={"single": True},
+        endpoint="edit_node_position",
+    )
     @app.post("/workspace/<workspace_id>/edit-node-positions")
-    def edit_node_positions(workspace_id):
-        positions = _json_object().get("positions")
+    def edit_node_positions(workspace_id, single=False):
+        data = _json_object()
+        positions = [data] if single else data.get("positions")
         if not isinstance(positions, list) or not positions or not all(isinstance(p, dict) for p in positions):
             raise workspaces.WorkspaceError("positions must be a nonempty list of objects", 400)
         return mutate(edit.edit_node_positions_in_graph, positions, event="position")
@@ -569,25 +570,27 @@ def register_routes(app):
     def client_disconnect(workspace_id):
         return jsonify({"status": "disconnected", "workspace_id": workspace_id})
 
+    def admit(ctx, data, endpoint, *, detached=False):
+        sid = data.get("socketio_sid")
+        if not detached and sid is not None and (not _live_subscription(ctx, sid) or sid not in ctx.subscribers):
+            raise workspaces.WorkspaceError("Join the workspace before running it", 400)
+        nodes = select_nodes(ctx.cached_graph, data)
+        output = data.get("output")
+        source = ctx.source_path if detached else ctx.workfile_path or ctx.source_path
+        destination = workspaces.output_path(source, output) if output is not None else None
+        settings = _settings(ctx, data, endpoint, destination)
+        if detached:
+            if not claim_workspace(ctx.socketio, sid, ctx.subscription_id):
+                raise workspaces.WorkspaceError("Connect a fresh result subscription before running", 400)
+            ctx.subscribers[sid] = ("runner", None)
+        ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
+
     @app.post("/workspace/<workspace_id>/run")
     def run_pipeline(workspace_id):
         ctx = _workspace()
         data = _json_object()
-        output = data.get("output")
         endpoint = _subprocess_endpoint()
-
-        def admit():
-            sid = data.get("socketio_sid")
-            if sid is not None and (not _live_subscription(ctx, sid) or sid not in ctx.subscribers):
-                raise workspaces.WorkspaceError("Join the workspace before running it", 400)
-            graph = ctx.cached_graph
-            nodes = select_nodes(graph, data)
-            source = ctx.workfile_path or ctx.source_path
-            destination = workspaces.output_path(source, output) if output is not None else None
-            settings = _settings(ctx, data, endpoint, destination)
-            ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
-
-        workspaces.submit(ctx, admit)
+        workspaces.submit(ctx, lambda: admit(ctx, data, endpoint))
         return jsonify({"status": "accepted"}), 202
 
     @app.post("/workspace/detached/run")
@@ -595,23 +598,11 @@ def register_routes(app):
         from workforce.server import destroy_context
 
         data = _json_object()
-        output = data.get("output")
         endpoint = _subprocess_endpoint()
         sid = data.get("socketio_sid")
-        ctx = workspaces.detached(data.get("source"), output, name=data.get("name"))
-
-        def admit():
-            graph = ctx.cached_graph
-            nodes = select_nodes(graph, data)
-            destination = workspaces.output_path(ctx.source_path, output) if output is not None else None
-            settings = _settings(ctx, data, endpoint, destination)
-            if not claim_workspace(ctx.socketio, sid, ctx.subscription_id):
-                raise workspaces.WorkspaceError("Connect a fresh result subscription before running", 400)
-            ctx.subscribers[sid] = ("runner", None)
-            ctx.scheduler.admit(nodes, settings, sid=sid, output=output)
-
+        ctx = workspaces.detached(data.get("source"), data.get("output"), name=data.get("name"))
         try:
-            workspaces.submit(ctx, admit)
+            workspaces.submit(ctx, lambda: admit(ctx, data, endpoint, detached=True))
         except Exception:
             if isinstance(sid, str):
                 release_workspace(ctx.socketio, sid, ctx.subscription_id)

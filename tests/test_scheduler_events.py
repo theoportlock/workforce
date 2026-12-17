@@ -1,3 +1,5 @@
+import pytest
+
 from conftest import wait_for
 
 
@@ -12,16 +14,20 @@ def test_graph_mutation_returns_applied_id_and_broadcasts_to_workspace(workflow)
     assert not other.received("graph_update")
 
 
-def test_batch_position_event_contains_only_updated_nodes(workflow):
+@pytest.mark.parametrize(("endpoint", "payload", "expected"), [
+    ("edit-node-position", {"node_id": "A", "x": 7, "y": 10}, {"A": 7}),
+    ("edit-node-positions", {"positions": [
+        {"node_id": "A", "x": 7, "y": 10}, {"node_id": "C", "x": 9, "y": 12},
+    ]}, {"A": 7, "C": 9}),
+])
+def test_position_event_contains_only_updated_nodes(workflow, endpoint, payload, expected):
     graph = workflow({"A": "", "B": "", "C": ""})
     peer = graph.subscribe(kind="web")
-    response = graph.edit("edit-node-positions", positions=[
-        {"node_id": "A", "x": 7, "y": 10}, {"node_id": "C", "x": 9, "y": 12},
-    ])
-    assert response.json["count"] == 2
+    response = graph.edit(endpoint, **payload)
+    assert response.json == {"status": "updated", "count": len(expected)}
     event = wait_for(lambda: peer.received("graph_update"))[0]
     assert event["op"] == "position"
-    assert {node["id"]: node["x"] for node in event["nodes"]} == {"A": 7, "C": 9}
+    assert {node["id"]: node["x"] for node in event["nodes"]} == expected
 
 
 def test_runner_only_receives_selected_output_and_terminal_event(workflow):
