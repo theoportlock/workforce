@@ -289,7 +289,6 @@ Entry point that resolves target and creates Runner instance.
 ```python
 path: str                          # Workfile path
 port: int                          # HTTP/SocketIO port
-server_cache_dir: str              # Request cache directory
 mod_queue: Queue                   # Serialized graph modifications
 socketio: SocketIO                 # Broadcast mechanism
 events: EventBus                   # Domain event system
@@ -298,7 +297,7 @@ active_node_run: Dict[node, run]   # Node→run mapping
 ```
 
 **Key methods**:
-- `enqueue()`: Queues graph mutation, caches to disk
+- `enqueue()`: Queues graph mutation
 - `enqueue_status()`: Special case for status updates (tracks run associations)
 
 **Run Tracking**:

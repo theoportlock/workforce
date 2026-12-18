@@ -30,8 +30,7 @@ dependencies = [
   "flask-socketio",
   "python-socketio",
   "websocket-client",
-  "requests",
-  "platformdirs"
+  "requests"
 ]
 
 [project.urls]

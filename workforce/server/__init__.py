@@ -9,10 +9,8 @@ import socket
 import sys
 import logging
 import threading
-import shutil
 from logging.handlers import RotatingFileHandler
 
-import platformdirs
 from flask import Flask
 from flask_socketio import SocketIO
 from workforce import utils
@@ -130,9 +128,6 @@ def get_app():
             ping_timeout=90,
         )
 
-        # Clean up old caches to prevent unbounded disk growth
-        _cycle_workspace_caches()
-
         # Register route handlers with the shared app
         server_routes.register_routes(_app)
 
@@ -208,66 +203,6 @@ def destroy_context(workspace_id: str, *, expected=None):
         del _contexts[workspace_id]
         ctx.mod_queue.put(None)
         ctx.output_queue.put(None)
-
-
-def _cache_root() -> str:
-    if os.environ.get("WORKFORCE_RUNTIME_DIR"):
-        return os.path.join(utils.runtime_dir(), "cache")
-    return platformdirs.user_cache_dir("workforce")
-
-
-def _cycle_workspace_caches(max_cache_size_mb: int = 500, max_age_days: int = 7):
-    """Remove expired caches, then evict the oldest until under the size limit."""
-    root = _cache_root()
-    if not os.path.exists(root):
-        return
-
-    try:
-        entries = []
-        now = time.time()
-        for name in os.listdir(root):
-            path = os.path.join(root, name)
-            if os.path.isdir(path):
-                try:
-                    size = sum(
-                        os.path.getsize(os.path.join(directory, filename))
-                        for directory, _, filenames in os.walk(path)
-                        for filename in filenames
-                    )
-                    entries.append((os.path.getmtime(path), size, path))
-                except OSError:
-                    pass
-
-        total_size = sum(size for _, size, _ in entries)
-        max_size = max_cache_size_mb * 1024 * 1024
-        for mtime, size, path in sorted(entries, key=lambda entry: entry[0]):
-            age = (now - mtime) / 86400
-            if age > max_age_days:
-                reason = f"old cache {os.path.basename(path)} (age: {age:.1f} days)"
-            elif total_size > max_size:
-                reason = f"cache {os.path.basename(path)} to stay under size limit ({size / 1024 / 1024:.1f} MB)"
-            else:
-                break
-            try:
-                shutil.rmtree(path, ignore_errors=True)
-                log.info("Removed %s", reason)
-                total_size -= size
-            except Exception as error:
-                log.warning("Failed to remove %s: %s", path, error)
-    except Exception as error:
-        log.warning("Error cycling workspace caches: %s", error)
-
-
-def _clear_all_caches():
-    """Remove all workspace caches. Used by manual stop_server()."""
-    root = _cache_root()
-    if not os.path.exists(root):
-        return
-    try:
-        shutil.rmtree(root, ignore_errors=True)
-        log.info("Cleared all workspace caches")
-    except Exception as e:
-        log.warning(f"Failed to clear workspace caches: {e}")
 
 
 def get_context(workspace_id: str) -> ServerContext | None:
@@ -461,12 +396,11 @@ def _launch_background_server(host, port, log_dir, *, on_demand=False):
 
 
 def stop_server():
-    """Stop the server via PID file, clear caches, and preserve logs."""
+    """Stop the server registered in the PID file and preserve logs."""
 
     pid_info = _read_pid_file()
     if not pid_info:
         print("No server registered. Use 'wf server start' to launch a server.")
-        _clear_all_caches()
         _release_lock()
         return
 
@@ -474,7 +408,6 @@ def stop_server():
     if not _pid_alive(pid):
         log.info("Server pid not alive; cleaning up artifacts")
         utils._remove_pid_file()
-        _clear_all_caches()
         _release_lock()
         return
 
@@ -505,7 +438,6 @@ def stop_server():
 
     utils._remove_pid_file()
     _release_lock()
-    _clear_all_caches()
 
 
 def list_servers(server_url: str | None = None):

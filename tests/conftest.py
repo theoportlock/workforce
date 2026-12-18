@@ -18,7 +18,7 @@ from workforce.server.workspaces import contexts
 
 @pytest.fixture(scope="session", autouse=True)
 def isolated_runtime(tmp_path_factory):
-    """Keep test PID, event log, and cache files out of the user's runtime."""
+    """Keep test PID and event log files out of the user's runtime."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         runtime = tmp_path_factory.mktemp("workforce-runtime")
         monkeypatch.setenv("WORKFORCE_RUNTIME_DIR", str(runtime))
