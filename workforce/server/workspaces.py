@@ -110,10 +110,14 @@ def detached(path, output=None, *, name=None):
     from workforce.server import _contexts, _contexts_lock, get_or_create_context
 
     source = canonical_path(path)
-    if output is not None:
-        output_path(source, output)
+    destination = output_path(source, output) if output is not None else None
     graph = _load(source)
-    workspace_id = name if name is not None else graph.graph.get("name", f"detached-{uuid.uuid4().hex}")
+    if name is not None:
+        workspace_id = name
+    elif destination is not None:
+        workspace_id = compute_workspace_id(destination)
+    else:
+        workspace_id = graph.graph.get("name", f"detached-{uuid.uuid4().hex}")
     validate_id(workspace_id)
     with _contexts_lock:
         _check_available(workspace_id, _contexts)

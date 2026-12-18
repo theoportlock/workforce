@@ -7,10 +7,12 @@ import sys
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from conftest import available_port
 from workforce import workfile
 from workforce.server import start_server
+from workforce.utils import RUN_LOCAL_ORIGIN_ENV, compute_workspace_id
 
 
 def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
@@ -45,8 +47,13 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     graph.add_node("inside", command='printf "%s\\n" "$SERVER_PROBE"; if [ -n "$TEXT" ]; then printf "%s\\n" "$TEXT"; fi')
     workfile.save(graph, child)
     parent = project_directory / "parent.wf"
-    graph = nx.DiGraph()
-    graph.add_node("outside", command='./child.wf; status=$?; printf "%s\\n" "$OUTPUT"; exit "$status"')
+    nested_snapshot = project_directory / "results" / "child-result.wf"
+    nested_snapshot.parent.mkdir()
+    graph = nx.DiGraph(name="parent")
+    graph.add_node(
+        "outside",
+        command='./child.wf -o results/child-result.wf; status=$?; printf "%s\\n" "$OUTPUT"; exit "$status"',
+    )
     workfile.save(graph, parent)
     before = parent.read_bytes()
 
@@ -75,6 +82,10 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         assert result.returncode == 1
         assert "Output workfile must differ from the source" in result.stderr
 
+        result = invoke("server", "load", str(parent))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "parent"
+
         result = invoke("project/parent.wf", "-o", "snapshot.wf")
         assert result.returncode == 0, result.stderr
         assert "server environment" in result.stdout
@@ -82,20 +93,25 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         snapshot = server_directory / "snapshot.wf"
         assert os.access(snapshot, os.X_OK)
         assert str(snapshot) in result.stdout
-        assert workfile.load(snapshot).nodes["outside"]["errcode"] == 0
+        saved = workfile.load(snapshot)
+        assert saved.name == "parent"
+        assert saved.nodes["outside"]["errcode"] == 0
+        assert workfile.load(nested_snapshot).nodes["inside"]["stdout"] == "server environment\n"
     finally:
         invoke("server", "down")
 
 
-def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow, tmp_path, monkeypatch):
+@pytest.mark.parametrize("nested", [False, True], ids=["remote", "nested"])
+def test_relative_run_resolves_paths_and_preserves_parameters(workflow, tmp_path, monkeypatch, nested):
     from conftest import Subscription
     from workforce import __main__ as cli
 
     server_directory = tmp_path / "server"
-    project = server_directory / "project"
-    project.mkdir(parents=True)
     client_directory = tmp_path / "client"
+    server_directory.mkdir()
     client_directory.mkdir()
+    project = (client_directory if nested else server_directory) / "project"
+    project.mkdir()
     graph = workflow(
         {"A": 'printf "%s\\n" "$PWD" "$INPUT" "$WORK" "$OUTPUT"'},
         wrappers={"shell": "(\n{}\n)"},
@@ -103,14 +119,19 @@ def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow
     )
     source = project / "analysis.wf"
     source.write_bytes(graph.path.read_bytes())
+    saved_path = project / "out.wf"
     monkeypatch.chdir(client_directory)
-    monkeypatch.setenv("WORKFORCE_SERVER_URL", "https://workforce.example")
+    endpoint = "https://workforce.example"
+    monkeypatch.setenv("WORKFORCE_SERVER_URL", endpoint)
     monkeypatch.delenv("WORKFORCE_URL", raising=False)
+    monkeypatch.delenv(RUN_LOCAL_ORIGIN_ENV, raising=False)
+    if nested:
+        monkeypatch.setenv(RUN_LOCAL_ORIGIN_ENV, endpoint)
     monkeypatch.setattr(cli.WorkspaceClient, "ensure_local_if_needed", lambda _: None)
 
-    class InProcessRemoteRunner:
+    class InProcessRunner:
         def __init__(self, client):
-            assert client.origin == "https://workforce.example"
+            assert client.origin == endpoint
 
         def start(self, payload):
             assert Path.cwd() == client_directory
@@ -122,14 +143,16 @@ def test_remote_relative_run_uses_server_paths_and_preserves_parameters(workflow
                     **payload, "socketio_sid": runner.sid,
                 })
                 assert response.status_code == 202, response.json
-                assert runner.result()["ok"]
+                assert response.json["workspace_id"] == compute_workspace_id(str(saved_path))
+                result = runner.result()
+                assert result["ok"], result
+                assert result["output"] == str(saved_path)
 
-    monkeypatch.setattr("workforce.run.client.Runner", InProcessRemoteRunner)
+    monkeypatch.setattr("workforce.run.client.Runner", InProcessRunner)
     assert cli.main([
         "./project/analysis.wf", "--group", "all", "--INPUT", "results/a 'b'.tsv",
         "--WORK", "results/work", "-o", "project/out.wf",
     ]) == 0
-    saved_path = project / "out.wf"
     saved = workfile.load(saved_path)
     assert saved.nodes["A"]["stdout"].splitlines() == [
         str(project), "results/a 'b'.tsv", "results/work", str(saved_path),

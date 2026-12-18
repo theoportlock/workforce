@@ -91,7 +91,16 @@ def test_named_registration_and_direct_runs_share_one_id_namespace(server, tmp_p
         assert client.post("/workspace/register", json={"path": str(source)}).status_code == 409
         run = {"source": str(source), "socketio_sid": sid}
         assert client.post("/workspace/detached/run", json=run).status_code == 409
-        override = client.post("/workspace/detached/run", json={**run, "name": "override"})
+
+        output = tmp_path / "output.wf"
+        output_id = compute_workspace_id(str(output))
+        assert client.post("/workspace/new", json={"name": output_id}).status_code == 201
+        output_run = {**run, "output": str(output)}
+        conflict = client.post("/workspace/detached/run", json=output_run)
+        assert conflict.status_code == 409
+        assert conflict.json["error"] == f"Workspace ID already loaded: {output_id}"
+
+        override = client.post("/workspace/detached/run", json={**output_run, "name": "override"})
         assert override.status_code == 202 and override.json["workspace_id"] == "override"
         assert client.post("/workspace/register", json={"path": str(source), "name": "override"}).status_code == 409
         detached_path = f"/workspace/{workspace_url_segment('override')}/info"

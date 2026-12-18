@@ -162,7 +162,8 @@ WORKSPACE_API = {
             "Run a YAML workfile in a temporary workspace", (202, "Detached selection accepted"),
             description=(
                 "Source and output paths refer to the server filesystem. "
-                "Use the supplied name, the YAML name, or a temporary ID."
+                "The workspace ID uses the supplied name, the ID derived from the canonical output path, "
+                "the YAML name, or a temporary ID, in that order."
             ),
             requestBody=body({**RUN, "source": STRING, "name": STRING}, ("source", "socketio_sid")),
             errors={

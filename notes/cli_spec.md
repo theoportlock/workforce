@@ -15,10 +15,12 @@ workspace operations, and the server executes every workflow command.
 | `./workfile.wf [<run-options>] [-o <path>]` or `workforce <workfile-path> [<run-options>] [-o <path>]` | Execute the workfile in a fresh detached workspace and leave the source file untouched. |
 
 `workforce open` and run commands can start a local server on demand when using
-the implicit local default. A detached
-invocation uses `--name` first, then the YAML name, or a temporary ID for an
-unnamed run. IDs must be unique on the server. Bare workfile execution accepts
-`.wf` paths and other recognizable YAML workfile paths, such as `./Workfile`.
+the implicit local default. For detached runs, `--name` takes precedence. With
+`-o`, the default ID comes from the canonical server-side output path. Without
+either option, a detached run uses the YAML name or a temporary ID. IDs must be
+unique on the server. The snapshot preserves the YAML name. Bare workfile
+execution accepts `.wf` paths and other recognizable YAML workfile paths, such
+as `./Workfile`.
 Subcommand names take precedence
 over bare targets, and recognizable workfile paths select detached execution.
 Use `workforce space run <workspace>` for a linked workspace identified by a file
@@ -140,12 +142,13 @@ exposes it to the wrapper chain as `OUTPUT`. Once the
 selection reaches a terminal state, the server atomically writes an executable
 YAML snapshot with the graph and each node's latest status, exit code, stdout,
 and stderr. Failed executions can produce a snapshot. The destination must
-resolve to a different file from the source, including through symlinks. The
-server resolves output paths from its working directory. With an explicit
-endpoint, it also resolves source paths from that directory. The implicit
-local default and nested runs use the CLI's invocation directory for source
-paths. With no `-o`, execution
-results stay in memory until the detached workspace is released.
+resolve to a different file from the source, including through symlinks.
+Direct workfile runs resolve relative source and output paths from the invoking
+directory when using the implicit local server or when launched by a node on
+the selected server. For other direct runs, the server resolves both paths from
+its working directory. Linked runs resolve relative output paths from the
+server's working directory. With no `-o`, execution results stay in memory until
+the detached workspace is released.
 
 ```sh
 ./species_correlation.wf --DATA results/species.tsv \

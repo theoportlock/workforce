@@ -255,7 +255,7 @@ def _run(args):
         for name, value in vars(args).items() if name.startswith("environment_")
     }
     if args.output is not None:
-        payload["output"] = args.output
+        payload["output"] = client.run_path(args.output) if direct and args.output else args.output
     if direct:
         payload["source"] = client.run_path(target)
         if name is not None:
@@ -589,12 +589,21 @@ def _run_arguments(parser, *, direct=False, environment_names=()):
         _workspace_arguments(parser)
     _selection_arguments(parser)
     parser.add_argument("--wrapper", metavar="TEMPLATE")
-    parser.add_argument(
-        "-o", "--output", metavar="WORKFILE",
-        help="save a results workfile on the server (relative to the server's working directory)",
-    )
+    output_help = "save a results workfile relative to the server's working directory"
     if direct:
-        parser.add_argument("--name", metavar="ID", help="set the workspace ID for this run")
+        output_help += (
+            ". Direct workfile runs use the invoking directory with the implicit local server "
+            "or when launched by a node on the selected server"
+        )
+    parser.add_argument("-o", "--output", metavar="WORKFILE", help=output_help)
+    if direct:
+        parser.add_argument(
+            "--name", metavar="ID",
+            help=(
+                "set the workspace ID for direct execution. Defaults in order to the ID derived "
+                "from the server's resolved output path, the YAML name, or a temporary ID"
+            ),
+        )
 
 
 def _parser(environment_names=()):
