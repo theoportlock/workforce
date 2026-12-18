@@ -21,6 +21,12 @@ def wrapper_chain(graph, node):
     ]
 
 
+def wrap_command(command, templates):
+    for template in templates:
+        command = template.replace("{}", command)
+    return command
+
+
 @dataclass(frozen=True)
 class ExecutionSettings:
     outer_wrapper: str | None
@@ -30,8 +36,8 @@ class ExecutionSettings:
     def command(self, graph, node):
         command = graph.nodes[node].get("command", "")
         definitions = graph.graph.get("wrappers", {})
-        for layer in wrapper_chain(graph, node):
-            command = definitions[layer["wrapper_id"]].replace("{}", command)
+        templates = (definitions[layer["wrapper_id"]] for layer in wrapper_chain(graph, node))
+        command = wrap_command(command, templates)
         if self.outer_wrapper is not None:
             command = self.outer_wrapper.replace("{}", command)
         return command

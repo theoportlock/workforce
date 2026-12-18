@@ -397,6 +397,8 @@ def _graph_operation(args):
             url = client.workspace_url(linked)
             print(url)
             _launch_browser(url)
+        for error in result.get("errors", ()):
+            print(f"workforce: {error}", file=sys.stderr)
     elif operation in {"node_add", "edge_add", "group_add", "wrapper_add"}:
         print(result[operation.replace("_add", "_id")])
     elif operation == "node_status":

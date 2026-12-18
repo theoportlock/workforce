@@ -53,6 +53,11 @@ type GetNodeLogResult = {
   log?: string;
 };
 
+type OpenNodeWorkfilesResult = {
+  workspaces: { url: string }[];
+  errors?: string[];
+};
+
 const seededGraph: BackendNodeLinkGraph = {
   nodes: [
     { id: 'n1', label: 'echo setup', x: 80, y: 80, status: 'ran', stdout: 'setup complete' },
@@ -941,6 +946,18 @@ function AppContent() {
     }
   }, [nodes, selectedNodeIds]);
 
+  const handleOpenNodeWorkfiles = useCallback(async () => {
+    try {
+      const result = await bridgeCall<OpenNodeWorkfilesResult>(
+        'openNodeWorkfiles', { node_ids: selectedNodeIds }
+      );
+      setStatusMessage(result.errors?.join(' · ') ?? '');
+      result.workspaces.forEach(({ url }) => window.open(url, '_blank', 'noopener'));
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Could not open workfiles');
+    }
+  }, [selectedNodeIds]);
+
   useEffect(() => {
     if (isHomeView || editor) return;
 
@@ -949,6 +966,7 @@ function AppContent() {
       ['s', handleStopRuns],
       ['c', handleClearStatus]
     ]);
+    if (selectedNodeIds.length) shortcuts.set('o', handleOpenNodeWorkfiles);
     const onWorkspaceShortcut = (event: globalThis.KeyboardEvent) => {
       const action = shortcuts.get(event.key.toLowerCase());
       if (
@@ -964,19 +982,7 @@ function AppContent() {
 
     window.addEventListener('keydown', onWorkspaceShortcut);
     return () => window.removeEventListener('keydown', onWorkspaceShortcut);
-  }, [handleClearStatus, handleRunWorkflow, handleStopRuns, isHomeView, editor]);
-
-  const handleOpenNodeWorkfiles = useCallback(async () => {
-    if (!selectedNodeIds[0]) return;
-    try {
-      const result = await bridgeCall<{ workspaces: { url: string }[] }>(
-        'openNodeWorkfiles', { node_id: selectedNodeIds[0] }
-      );
-      result.workspaces.forEach(({ url }) => window.open(url, '_blank', 'noopener'));
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : 'Could not open workfile');
-    }
-  }, [selectedNodeIds]);
+  }, [handleClearStatus, handleOpenNodeWorkfiles, handleRunWorkflow, handleStopRuns, isHomeView, editor, selectedNodeIds.length]);
 
   const handleAddNodeAtPosition = useCallback(
     (position: { x: number; y: number }) => {
@@ -1200,7 +1206,7 @@ function AppContent() {
         {linkStatus === 'broken' && (
           <span role="status" style={{ color: '#f87171', fontSize: 12 }}>Broken workfile link</span>
         )}
-        <span style={{ fontSize: 12, color: '#94a3b8' }}>{statusMessage || 'Double click to add • Drag • Connect • Right click • Multi-select'}</span>
+        <span role="status" style={{ fontSize: 12, color: '#94a3b8' }}>{statusMessage || 'Double click to add • Drag • Connect • Right click • Multi-select'}</span>
       </header>
 
       <main
@@ -1235,7 +1241,7 @@ function AppContent() {
             onNodeDragStop={onNodeDragStop}
             onSelectionDragStart={onSelectionDragStart}
             onSelectionDragStop={onSelectionDragStop}
-            onNodeClick={(_, node) => { setSelectedGroup(''); setSelectedNodeIds([node.id]); }}
+            onNodeClick={() => setSelectedGroup('')}
             onNodeDoubleClick={(event, node) => {
               event.stopPropagation();
               startInlineEditingNode(node.id);
@@ -1265,9 +1271,6 @@ function AppContent() {
                   break;
                 case 'e':
                   if (selectedNodeIds[0]) startInlineEditingNode(selectedNodeIds[0]);
-                  break;
-                case 'o':
-                  void handleOpenNodeWorkfiles();
                   break;
               }
             }}

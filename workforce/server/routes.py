@@ -1,6 +1,8 @@
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import time
 import uuid
 
@@ -9,7 +11,7 @@ from flask import current_app, g, jsonify, request, send_from_directory
 
 from workforce import edit, workfile
 from workforce.server import workspaces
-from workforce.server.execution import ExecutionSettings, select_nodes, wrapper_chain
+from workforce.server.execution import ExecutionSettings, select_nodes, wrap_command, wrapper_chain
 from workforce.server.sockets import claim_workspace, release_workspace
 from workforce.utils import (
     RUN_LOCAL_ORIGIN_ENV,
@@ -46,6 +48,63 @@ def _selected_node_ids(graph, data):
     if missing is not None:
         raise workspaces.WorkspaceError(f"Unknown node: {missing}", 404)
     return ids
+
+
+def _wrapped_workfile_lookup(templates, directory):
+    # A marker separates the lookup result from any output produced by the wrappers.
+    probe = r'printf "\000workforce-open\000%s\000%s\000" "$(pwd -P)" "$PATH"'
+    try:
+        result = subprocess.run(
+            wrap_command(probe, templates), shell=True, stdin=subprocess.DEVNULL,
+            cwd=directory if os.path.isdir(directory) else None, capture_output=True, timeout=5,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise workspaces.WorkspaceError("Workfile lookup in the all group timed out", 400) from error
+    except OSError as error:
+        raise workspaces.WorkspaceError(f"Workfile lookup in the all group failed: {error}", 400) from error
+
+    payload = result.stdout.partition(b"\0workforce-open\0")[2]
+    fields = payload.split(b"\0", 2)
+    if result.returncode or len(fields) != 3 or not os.path.isabs(fields[0]):
+        detail = result.stderr.decode(errors="replace").strip()
+        message = "Workfile lookup in the all group failed"
+        raise workspaces.WorkspaceError(f"{message}: {detail}" if detail else message, 400)
+
+    directory, path = map(os.fsdecode, fields[:2])
+    search_path = os.pathsep.join(os.path.join(directory, entry) for entry in path.split(os.pathsep))
+    return directory, search_path
+
+
+def _referenced_workfile_paths(commands, directory, templates):
+    references = {}
+    for command in commands:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            for token in lexer:
+                if token.startswith("--") and "=" in token:
+                    token = token.split("=", 1)[1]
+                if token.endswith(".wf"):
+                    references[token] = None
+        except ValueError as error:
+            raise workspaces.WorkspaceError(str(error), 400) from error
+    if not references:
+        raise workspaces.WorkspaceError("The selected nodes have no literal .wf paths", 400)
+
+    search_path = None
+    if templates:
+        directory, search_path = _wrapped_workfile_lookup(templates, directory)
+    paths = {}
+    for reference in references:
+        path = os.path.join(directory, reference)
+        if not os.path.isfile(path):
+            path = shutil.which(reference, path=search_path) if not os.path.dirname(reference) else None
+            if path is None or not os.path.isfile(path):
+                continue
+        paths[workspaces.canonical_path(path)] = None
+    if not paths:
+        raise workspaces.WorkspaceError("None of the referenced .wf files were found on the server", 404)
+    return paths
 
 
 def _workspace():
@@ -313,22 +372,29 @@ def register_routes(app):
             nodes = _selected_node_ids(graph, data)
             directory = os.path.dirname(ctx.workfile_path or ctx.source_path or "") or os.getcwd()
             commands = [graph.nodes[node]["command"] for node in nodes]
-        paths = {}
-        for command in commands:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
+            definitions = graph.graph.get("wrappers", {})
+            templates = [
+                definitions[wrapper_id]
+                for group in graph.graph.get("groups", [])
+                if group["id"] == "all"
+                for wrapper_id in group["wrappers"]
+            ]
+        opened = []
+        failures = []
+        for path in _referenced_workfile_paths(commands, directory, templates):
             try:
-                for token in lexer:
-                    if token.endswith(".wf"):
-                        paths[workspaces.canonical_path(os.path.join(directory, token))] = None
-            except ValueError as error:
-                raise workspaces.WorkspaceError(str(error), 400) from error
-        if not paths:
-            raise workspaces.WorkspaceError("The selected nodes have no literal .wf paths", 400)
-        opened = [workspaces.register(path, reuse=True) for path in paths]
-        return jsonify({"workspaces": [
+                opened.append(workspaces.register(path, reuse=True))
+            except workspaces.WorkspaceError as error:
+                failures.append(error)
+        result = {"workspaces": [
             workspaces.describe(linked, request.host_url) for linked in opened
-        ]})
+        ]}
+        if failures:
+            errors = [str(error) for error in failures]
+            if not opened:
+                raise workspaces.WorkspaceError("\n".join(errors), failures[0].status)
+            result["errors"] = errors
+        return jsonify(result)
 
     @app.post("/workspace/<workspace_id>/remove-node")
     def remove_node(workspace_id):

@@ -111,7 +111,9 @@ The bridge maps methods to existing workspace HTTP endpoints.
 - `updateGroup` → `PATCH /workspace/<id>/groups/<group_id>`
 - `reorderGroups` → `PUT /workspace/<id>/group-order`
 - `removeGroup` → `DELETE /workspace/<id>/groups/<group_id>`
-- `openNodeWorkfiles` → `POST /workspace/<id>/open-node-workfiles`
+- `openNodeWorkfiles` → `POST /workspace/<id>/open-node-workfiles`. Send selected
+  IDs in `node_ids`. The result includes `workspaces` and, when only some
+  workfiles could be registered, `errors` describing registration failures.
 
 A run action joins the workspace with its own Socket.IO subscription and
 submits its `socketio_sid` with `runWorkflow`. Each `node_output` event for that

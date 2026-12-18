@@ -251,7 +251,6 @@ for suffix, summary, properties in (
     ("remove-edge", "Remove a dependency", {"edge_id": STRING}),
     ("wrappers", "Create a named wrapper", {"wrapper_id": STRING, "template": STRING}),
     ("groups", "Create a group", {"group_id": STRING, "node_ids": NODE_IDS, "wrappers": NODE_IDS}),
-    ("open-node-workfiles", "Open workfiles named in selected node commands", {"node_id": STRING, "node_ids": NODE_IDS}),
 ):
     route = WORKSPACE_API["paths"].setdefault(
         f"/workspace/{{workspace}}/{suffix}", {"parameters": [WORKSPACE_PATH]},
@@ -260,6 +259,17 @@ for suffix, summary, properties in (
         summary, (200, "Request completed"), requestBody=body(properties),
         errors={400: "Invalid input", 404: "Workspace or graph element not found", 409: "ID or edge already exists"},
     )
+
+
+WORKSPACE_API["paths"]["/workspace/{workspace}/open-node-workfiles"] = workspace_path(post=operation(
+    "Open workfiles named in selected node commands", (200, "Opened workspaces"),
+    requestBody=body({"node_id": STRING, "node_ids": NODE_IDS}),
+    schema={"type": "object", "required": ["workspaces"], "properties": {
+        "workspaces": {"type": "array", "items": WORKSPACE},
+        "errors": {"type": "array", "items": STRING, "description": "Registration errors when some workfiles opened."},
+    }},
+    errors={400: "Invalid input or workfile", 404: "Workspace, node, or referenced workfile not found", 409: "Workspace ID conflict"},
+))
 
 
 WORKSPACE_API["paths"]["/workspace/{workspace}/groups/{group_id}"] = {

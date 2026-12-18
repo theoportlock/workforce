@@ -66,7 +66,11 @@ edge. Shift-right-drag creates a non-blocking edge. Press ``r`` to run or
 workspace. Use **Groups** to select a named set of nodes and assign wrappers.
 Press ``w`` to edit wrapper templates. Press ``d`` to delete selected nodes,
 ``e`` to edit a node, ``c`` to set nodes to idle, or
-``o`` to open a ``.wf`` workfile named in a selected command.
+``o`` to open the ``.wf`` workfiles referenced by selected nodes. From the CLI,
+use ``wf node open NODE_ID ... --space WORKSPACE``. Lookup starts beside the
+current workfile and applies the ``all`` group's wrappers when configured.
+The resulting directory and ``PATH`` are used to find relative paths and bare
+executable ``.wf`` names.
 
 Use the ``workforce node``, ``edge``, ``group``, and ``wrapper`` commands to edit
 the same workspace from the CLI.

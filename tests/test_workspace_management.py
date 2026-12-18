@@ -381,6 +381,96 @@ def test_cli_opens_distinct_workfiles_across_selected_nodes(cli_using_workflow, 
     assert len(opened) == 1 and get_context(compute_workspace_id(str(child))) is not None
 
 
+def test_cli_opens_selected_workfiles_using_workspace_paths_and_server_path(
+    cli_using_workflow, tmp_path, monkeypatch, capsys,
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    local = graph_file(tmp_path / "local child.wf")
+    local.chmod(0o600)
+    shadowed = graph_file(bin_dir / local.name)
+    on_path = graph_file(bin_dir / "on-path.wf")
+    nonexecutable = graph_file(bin_dir / "nonexecutable.wf")
+    nonexecutable.chmod(0o600)
+    absolute = graph_file(tmp_path / "absolute child.wf")
+    unselected = graph_file(tmp_path / "unselected.wf")
+    (tmp_path / "alias.wf").symlink_to(local)
+    graph = cli_using_workflow({
+        "A": f'echo missing.wf "{local.name}" ./alias.wf "{absolute}"',
+        "B": f'wf --input="{on_path.name}"; echo {nonexecutable.name}',
+        "C": f'./{unselected.name}',
+    })
+    monkeypatch.setenv("PATH", str(bin_dir))
+    opened = []
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
+
+    server_url = "http://remote.example:6500"
+    assert cli.main(["node", "open", "A", "B", "--space", graph.ctx.workspace_id, "--server-url", server_url]) == 0
+    output = capsys.readouterr()
+    expected_ids = [compute_workspace_id(str(file)) for file in (local, absolute, on_path)]
+    assert opened == [f"{server_url}/workspace/{workspace_url_segment(id_)}" for id_ in expected_ids]
+    assert output.out.splitlines() == opened
+    assert not output.err
+    assert all(get_context(id_) is not None for id_ in expected_ids)
+    assert all(workspaces.find_by_path(str(file)) is None for file in (shadowed, nonexecutable, unselected))
+
+
+def test_cli_opens_valid_workfile_and_reports_registration_error(cli_using_workflow, tmp_path, monkeypatch, capsys):
+    invalid = tmp_path / "invalid.wf"
+    invalid.write_text("invalid: [", encoding="utf-8")
+    child = graph_file(tmp_path / "child.wf")
+    graph = cli_using_workflow({"A": "./invalid.wf", "B": "./child.wf"})
+    opened = []
+    monkeypatch.setattr(cli, "_launch_browser", opened.append)
+
+    assert cli.main(["node", "open", "A", "B"]) == 0
+    assert len(opened) == 1
+    assert workspaces.find_by_path(str(child)) is not None
+    assert str(invalid) in capsys.readouterr().err
+    result = graph.edit("open-node-workfiles", node_id="A")
+    assert result.status_code == 400
+    assert str(invalid) in result.json["error"]
+
+
+def test_open_node_workfiles_uses_all_group_environment(workflow, tmp_path):
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    child = graph_file(scripts / "from env.wf")
+    local = graph_file(project / "relative.wf")
+    (project / "env.sh").write_text('echo setting up\nexport PATH="scripts:$PATH"\n', encoding="utf-8")
+    graph = workflow(
+        {"A": '"from env.wf" ./relative.wf; touch node-ran'},
+        wrappers={
+            "source": "bash -c '. ./env.sh && {}'",
+            "project": "cd project && ({})",
+            "specific": "exit 9; {}",
+        },
+        groups=[
+            {"id": "all", "wrappers": ["source", "project"]},
+            {"id": "specific", "nodes": ["A"], "wrappers": ["specific"]},
+        ],
+    )
+
+    result = graph.edit("open-node-workfiles", node_ids=["A"])
+    assert result.status_code == 200, result.json
+    assert [item["workfile_path"] for item in result.json["workspaces"]] == [str(child), str(local)]
+    assert graph.status("A") == "idle"
+    assert not (project / "node-ran").exists()
+
+
+def test_open_node_workfiles_reports_missing_or_absent_references(workflow, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    graph = workflow({"missing": "./missing.wf missing.wf", "plain": "echo no references"})
+
+    missing = graph.edit("open-node-workfiles", node_ids=["missing"])
+    assert missing.status_code == 404
+    assert "referenced .wf files were found on the server" in missing.json["error"]
+    plain = graph.edit("open-node-workfiles", node_ids=["plain"])
+    assert plain.status_code == 400
+    assert "no literal .wf paths" in plain.json["error"]
+
+
 def test_cli_open_and_new_use_short_default_workspace_ids(cli_using_workflow, tmp_path, monkeypatch, capsys):
     cli_using_workflow({"A": "echo A"})
     source = graph_file(tmp_path / "Workfile.wf")

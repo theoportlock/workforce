@@ -286,7 +286,7 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 | `wf node edit position [NODE_ID ...] --to X Y` | Apply shared canvas coordinates. |
 | `wf node clear [NODE_ID ...]` | Clear captured output and exit codes. |
 | `wf node reset [NODE_ID ...]` | Set statuses to `idle` and clear captured results in one edit. |
-| `wf node open [NODE_ID ...]` | Open distinct workfiles referenced by the selected node commands. |
+| `wf node open [NODE_ID ...]` | Open distinct `.wf` workfiles referenced by the selected node commands. Lookup uses the working directory and `PATH` from the `all` group’s wrappers when configured. |
 | `wf node rm NODE_ID ...` / `wf node rm --all` | Remove nodes, their incident edges, and group memberships. |
 | `wf edge add SOURCE TARGET [--blocking \| --nonblocking]` | Add an edge. Defaults to blocking. |
 | `wf edge edit type EDGE_ID (--blocking \| --nonblocking)` | Change an edge’s type. |
@@ -310,7 +310,7 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 | `w` | Open the Wrappers editor. |
 | `e` | Edit the selected node. |
 | `c` | Set selected nodes to `idle`, or all nodes when none are selected. |
-| `o` | Open `.wf` files referenced in the selected node’s command. |
+| `o` | Open `.wf` files referenced in the selected nodes’ commands. |
 | Click a group in **Groups** | Select its nodes and use the group for run and stop actions. |
 | Edit a group in **Groups** | Change its node membership and ordered wrapper assignments. |
 | Log shortcut | View a node’s PID, exit code, stdout, and stderr. |
