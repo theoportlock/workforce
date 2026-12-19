@@ -213,6 +213,21 @@ body {
   overflow-wrap: anywhere;
 }
 
+.configuration-preview {
+  overflow-wrap: anywhere;
+}
+
+.configuration-preview pre {
+  min-width: 0;
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #64748b;
+  border-radius: 4px;
+  background: #0f172a;
+}
+
 .configuration-editor [role="alert"] {
   color: #fecaca;
 }

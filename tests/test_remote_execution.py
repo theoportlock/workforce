@@ -43,7 +43,7 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     monkeypatch.chdir(client_directory)
 
     child = project_directory / "child.wf"
-    graph = nx.DiGraph()
+    graph = nx.DiGraph(name="example")
     graph.add_node("inside", command='printf "%s\\n" "$SERVER_PROBE"; if [ -n "$TEXT" ]; then printf "%s\\n" "$TEXT"; fi')
     workfile.save(graph, child)
     parent = project_directory / "parent.wf"
@@ -52,13 +52,18 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
     graph = nx.DiGraph(name="parent")
     graph.add_node(
         "outside",
-        command='./child.wf -o results/child-result.wf; status=$?; printf "%s\\n" "$OUTPUT"; exit "$status"',
+        command=(
+            './child.wf && ./child.wf -o results/child-result.wf; '
+            'status=$?; printf "%s\\n" "$OUTPUT"; exit "$status"'
+        ),
     )
     workfile.save(graph, parent)
     before = parent.read_bytes()
 
-    def invoke(*args):
-        return subprocess.run([sys.executable, "-m", "workforce", *args], capture_output=True, text=True, timeout=10)
+    def invoke(*args, timeout=10):
+        return subprocess.run(
+            [sys.executable, "-m", "workforce", *args], capture_output=True, text=True, timeout=timeout,
+        )
 
     try:
         result = invoke("server", "load", str(child), "--name", "example")
@@ -86,9 +91,11 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "parent"
 
-        result = invoke("project/parent.wf", "-o", "snapshot.wf")
+        child_before = child.read_bytes()
+        result = invoke("project/parent.wf", "-o", "snapshot.wf", timeout=20)
         assert result.returncode == 0, result.stderr
-        assert "server environment" in result.stdout
+        assert result.stdout.count("[inside]\nserver environment\n") == 2
+        assert child.read_bytes() == child_before
         assert parent.read_bytes() == before
         snapshot = server_directory / "snapshot.wf"
         assert os.access(snapshot, os.X_OK)
@@ -96,7 +103,9 @@ def test_linked_and_nested_detached_execution(tmp_path, monkeypatch):
         saved = workfile.load(snapshot)
         assert saved.name == "parent"
         assert saved.nodes["outside"]["errcode"] == 0
-        assert workfile.load(nested_snapshot).nodes["inside"]["stdout"] == "server environment\n"
+        saved_child = workfile.load(nested_snapshot)
+        assert saved_child.name == "example"
+        assert saved_child.nodes["inside"]["stdout"] == "server environment\n"
     finally:
         invoke("server", "down")
 

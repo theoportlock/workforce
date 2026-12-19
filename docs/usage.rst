@@ -118,16 +118,20 @@ execution state.
    workforce ./Workfile.wf --wrapper $'cd /work && (\n{}\n)'
 
 YAML workfiles can be reviewed and edited as text before loading. An optional ``name`` sets
-the workspace ID, and optional multiline ``help`` appears in
+the linked workspace ID by default, and optional multiline ``help`` appears in
 ``workforce ./Workfile.wf --help`` and ``./Workfile.wf --help``. Edit either field
 with the browser's **Info** button or with ``workforce space info``.
 
 To migrate a legacy GraphML workflow, use
 ``wf convert old.graphml ./Workfile.wf`` before loading the new workfile.
 
-A direct run can take a different ID with ``--name ID``. A named run fails
-if its ID is already loaded. Leave a workfile unnamed to run concurrent
-copies with independently generated temporary IDs.
+Each direct run without ``--output`` or ``--name`` gets a short temporary ID
+such as ``detached-8f2a91c4``. Concurrent copies of the same workfile get distinct
+IDs, even when the workfile is already loaded as a linked workspace. These runs
+appear in ``wf server ls`` while active and keep their results in memory until
+cleanup. ``--output`` derives the ID from the resolved output path. Supply
+``--name ID`` to set the ID explicitly. A run fails if its explicit or
+output-derived ID is already loaded.
 
 Editing a linked workspace
 --------------------------

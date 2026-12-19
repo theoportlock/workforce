@@ -162,13 +162,13 @@ WORKSPACE_API = {
             "Run a YAML workfile in a temporary workspace", (202, "Detached selection accepted"),
             description=(
                 "Source and output paths refer to the server filesystem. "
-                "The workspace ID uses the supplied name, the ID derived from the canonical output path, "
-                "the YAML name, or a temporary ID, in that order."
+                "The workspace ID uses the supplied name or the ID derived from the canonical output path, "
+                "in that order. Otherwise, the server generates a short temporary ID such as detached-8f2a91c4."
             ),
             requestBody=body({**RUN, "source": STRING, "name": STRING}, ("source", "socketio_sid")),
             errors={
                 400: "Invalid source, selection, output path, or subscription",
-                404: "Source workfile not found", 409: "Workspace ID already loaded",
+                404: "Source workfile not found", 409: "Supplied name or output-derived workspace ID already loaded",
             },
         )},
         "/workspace/{workspace}/stop": workspace_path(post=operation(

@@ -176,6 +176,28 @@ function OrderButtons({ label, index, count, onMove }: {
   );
 }
 
+const MAX_WRAPPER_PREVIEW_LENGTH = 65_536;
+
+function composeGroupWrapper(assignments: string[], wrappers: Record<string, string>): { template: string } | { message: string } {
+  if (!assignments.length) return { message: 'No wrappers assigned.' };
+
+  let template = '{}';
+  for (const id of assignments) {
+    if (!Object.prototype.hasOwnProperty.call(wrappers, id)) {
+      return { message: `Wrapper “${id}” is unavailable.` };
+    }
+
+    const outer = wrappers[id];
+    // The inner template is at least as long as the placeholder it replaces.
+    const parts = outer.length <= MAX_WRAPPER_PREVIEW_LENGTH ? outer.split('{}') : null;
+    if (!parts || outer.length + (parts.length - 1) * (template.length - 2) > MAX_WRAPPER_PREVIEW_LENGTH) {
+      return { message: 'Preview is too large to display.' };
+    }
+    template = parts.join(template);
+  }
+  return { template };
+}
+
 export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGroup, onSelectGroup, saveEdit, close }: EditorProps & {
   groups: WorkflowGroup[];
   nodes: { id: string; label: string }[];
@@ -192,6 +214,7 @@ export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGr
   const { saving, error, setError, save } = useConfigurationSave(saveEdit);
   const isAll = id === 'all';
   const existing = groups.some((group) => group.id === editing);
+  const preview = composeGroupWrapper(assignments, wrappers);
 
   function select(group?: WorkflowGroup) {
     if (group) onSelectGroup(group.id);
@@ -267,6 +290,12 @@ export function GroupEditor({ wrappers, groups, nodes, selectedNodes, selectedGr
               </li>
             ))}
           </ol>
+          <section className="configuration-preview" aria-labelledby="group-wrapper-preview-title">
+            <h3 id="group-wrapper-preview-title">Group wrapper preview</h3>
+            {'template' in preview ? (
+              <pre tabIndex={0} aria-labelledby="group-wrapper-preview-title"><code>{preview.template}</code></pre>
+            ) : <small>{preview.message}</small>}
+          </section>
           <div className="configuration-actions">
             {existing && <button type="button" onClick={() => void save('removeGroup', { group_id: editing }, () => select())}>Delete group</button>}
             <button type="submit" disabled={!id.trim() || (editing !== null && !existing)}>Save group</button>

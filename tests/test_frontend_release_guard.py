@@ -40,6 +40,13 @@ def test_packaged_bundle_contains_wrapper_and_group_editors():
     assets = Path("workforce/web/static/assets")
     entry = json.loads((assets / "manifest.json").read_text())["entry"]["js"]
     bundle = (assets.parent / entry).read_text()
-    for text in ("Wrappers", "No wrappers assigned.", "Save group", "Save wrapper", "/group-order"):
+    for text in (
+        "Wrappers",
+        "No wrappers assigned.",
+        "Save group",
+        "Save wrapper",
+        "/group-order",
+        "Group wrapper preview",
+    ):
         assert text in bundle
     assert "Wrappers for next run" not in bundle

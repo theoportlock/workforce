@@ -112,15 +112,18 @@ def detached(path, output=None, *, name=None):
     source = canonical_path(path)
     destination = output_path(source, output) if output is not None else None
     graph = _load(source)
-    if name is not None:
-        workspace_id = name
-    elif destination is not None:
+    workspace_id = name
+    if workspace_id is None and destination is not None:
         workspace_id = compute_workspace_id(destination)
-    else:
-        workspace_id = graph.graph.get("name", f"detached-{uuid.uuid4().hex}")
-    validate_id(workspace_id)
     with _contexts_lock:
-        _check_available(workspace_id, _contexts)
+        if workspace_id is None:
+            while True:
+                workspace_id = f"detached-{uuid.uuid4().hex[:8]}"
+                if workspace_id not in _contexts:
+                    break
+        else:
+            validate_id(workspace_id)
+            _check_available(workspace_id, _contexts)
         return get_or_create_context(workspace_id, None, graph=graph, source_path=source)
 
 

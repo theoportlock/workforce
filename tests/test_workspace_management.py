@@ -1,8 +1,9 @@
 import json
 from types import SimpleNamespace
-
-from conftest import gate, wait_for
 from urllib.parse import urlsplit
+from uuid import UUID
+
+from conftest import Subscription, gate, wait_for
 
 import networkx as nx
 import pytest
@@ -90,7 +91,7 @@ def test_named_registration_and_direct_runs_share_one_id_namespace(server, tmp_p
         linked_url = urlsplit(linked.json["url"]).path
         assert client.post("/workspace/register", json={"path": str(source)}).status_code == 409
         run = {"source": str(source), "socketio_sid": sid}
-        assert client.post("/workspace/detached/run", json=run).status_code == 409
+        assert client.post("/workspace/detached/run", json={**run, "name": "named workflow"}).status_code == 409
 
         output = tmp_path / "output.wf"
         output_id = compute_workspace_id(str(output))
@@ -109,7 +110,7 @@ def test_named_registration_and_direct_runs_share_one_id_namespace(server, tmp_p
 
         second_runner = socketio.test_client(app)
         second_sid = socketio.server.manager.sid_from_eio_sid(second_runner.eio_sid, "/")
-        second_run = {**run, "socketio_sid": second_sid}
+        second_run = {**run, "socketio_sid": second_sid, "name": "named workflow"}
         invalid = client.post("/workspace/detached/run", json={**second_run, "nodes": ["missing"]})
         assert invalid.status_code == 400 and get_context("named workflow") is None
         accepted = client.post("/workspace/detached/run", json=second_run)
@@ -403,6 +404,49 @@ def test_cli_workspace_default_ignores_detached_and_server_ls_lists_it(cli_using
     assert f"{detached.workspace_id}\tdetached\t-\thttp://" in output
     assert cli.main(["server", "status", "--space", str(linked.path)]) == 0
     assert str(other.path) not in capsys.readouterr().out
+
+
+def test_direct_runs_get_distinct_short_ids(cli_using_workflow, tmp_path, monkeypatch, capsys):
+    release = tmp_path / "release"
+    linked = cli_using_workflow({"A": f'{gate(release)}; printf "%s\\n" "$RUN_LABEL"'}, name="alpha")
+    assert linked.client.patch(linked.url + "/info", json={"name": "alpha"}).status_code == 200
+    original = linked.path.read_bytes()
+    candidates = iter([
+        UUID("12345678-0000-4000-8000-000000000001"),
+        UUID("12345678-0000-4000-8000-000000000002"),
+        UUID("9abcdeff-0000-4000-8000-000000000003"),
+    ])
+    monkeypatch.setattr(workspaces, "uuid", SimpleNamespace(uuid4=lambda: next(candidates)))
+
+    runs = []
+    for label, workspace_id in [("first", "detached-12345678"), ("second", "detached-9abcdeff")]:
+        runner = Subscription(linked.io, linked.app)
+        linked.clients.append(runner)
+        response = linked.client.post("/workspace/detached/run", json={
+            "source": str(linked.path), "socketio_sid": runner.sid, "environment": {"RUN_LABEL": label},
+        })
+        assert response.status_code == 202, response.json
+        assert response.json["workspace_id"] == workspace_id
+        runs.append((label, workspace_id, runner))
+
+    assert cli.main(["server", "ls"]) == 0
+    listing = capsys.readouterr().out
+    assert f"alpha\tlinked\t{linked.path}\t" in listing
+    for _, workspace_id, _ in runs:
+        assert f"{workspace_id}\tdetached\t-\t" in listing
+
+    release.touch()
+    for label, workspace_id, runner in runs:
+        result = runner.result()
+        assert result["ok"] and result["workspace_id"] == workspace_id
+        assert "output" not in result
+        assert [event["stdout"] for event in runner.received("node_output")] == [f"{label}\n"]
+    wait_for(lambda: all(get_context(workspace_id) is None for _, workspace_id, _ in runs))
+    assert cli.main(["server", "ls"]) == 0
+    listing = capsys.readouterr().out
+    assert f"alpha\tlinked\t{linked.path}\t" in listing
+    assert "detached-" not in listing
+    assert linked.path.read_bytes() == original
 
 
 def test_cli_named_open_create_and_protected_save(cli_using_workflow, tmp_path, monkeypatch):

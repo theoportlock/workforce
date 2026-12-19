@@ -17,8 +17,9 @@ workspace operations, and the server executes every workflow command.
 `workforce open` and run commands can start a local server on demand when using
 the implicit local default. For detached runs, `--name` takes precedence. With
 `-o`, the default ID comes from the canonical server-side output path. Without
-either option, a detached run uses the YAML name or a temporary ID. IDs must be
-unique on the server. The snapshot preserves the YAML name. Bare workfile
+either option, the server generates a short temporary ID such as
+`detached-8f2a91c4` and keeps results in memory until cleanup. Concurrent runs
+get distinct IDs. The output snapshot preserves the YAML name. Bare workfile
 execution accepts `.wf` paths and other recognizable YAML workfile paths, such
 as `./Workfile`.
 Subcommand names take precedence

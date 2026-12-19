@@ -2,11 +2,13 @@
 name: example
 help: Just an example help text
 wrappers:
-  workdir: cd ~/workforce; bash -c '{}'
+  workdir: cd ~/workforce; {}
   time: |-
     time (
     {}
     )
+  vars: export TEXT="test"; {}
+  bash: bash -c '{}'
 groups:
 - id: just_files
   nodes:
@@ -17,19 +19,21 @@ groups:
   - time
 - id: all
   wrappers:
+  - vars
   - workdir
+  - bash
 nodes:
   a8059ffe-420a-458d-8e8e-268c9c1421e8:
     command: echo hello > hello.txt
     pos:
       x: 295.14823813849017
       y: 64.34099830518555
-    status: idle
+    status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.001s\nuser\t0m0.001s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n"
     executed_command: |-
-      cd ~/workforce; bash -c 'time (
+      bash -c 'cd ~/workforce; export TEXT="test"; time (
       echo hello > hello.txt
       )'
   cf7bb102-eb38-442a-bbdf-6a688802514a:
@@ -37,12 +41,12 @@ nodes:
     pos:
       x: 121.36886858213185
       y: 163.90809638212838
-    status: idle
+    status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.007s\nuser\t0m0.002s\nsys\t0m0.005s\n"
+    stderr: "\nreal\t0m0.002s\nuser\t0m0.001s\nsys\t0m0.001s\n"
     executed_command: |-
-      cd ~/workforce; bash -c 'time (
+      bash -c 'cd ~/workforce; export TEXT="test"; time (
       touch example.txt
       )'
   db544d08-ecf3-4c3b-85dd-048a7a211bd8:
@@ -52,12 +56,12 @@ nodes:
     pos:
       x: 461.2062722231194
       y: 146.0862327054372
-    status: idle
+    status: ran
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.002s\nuser\t0m0.002s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.001s\nuser\t0m0.001s\nsys\t0m0.000s\n"
     executed_command: |-
-      cd ~/workforce; bash -c 'time (
+      bash -c 'cd ~/workforce; export TEXT="test"; time (
       cat hello.txt world.txt \
         > example.txt
       )'
@@ -66,32 +70,33 @@ nodes:
     pos:
       x: 292.68205359418744
       y: 244.14120049776454
-    status: idle
+    status: ran
     errcode: 0
     stdout: ''
     stderr: ''
-    executed_command: cd ~/workforce; bash -c 'echo world > world.txt'
+    executed_command: bash -c 'cd ~/workforce; export TEXT="test"; echo world > world.txt'
   node-1797369171457-8hjj1:
     command: rm hello.txt example.txt world.txt
     pos:
       x: 632.429469275671
       y: 266.4389440072187
-    status: idle
+    status: ran
     errcode: 0
     stdout: ''
     stderr: ''
-    executed_command: cd ~/workforce; bash -c 'rm hello.txt example.txt world.txt'
+    executed_command: bash -c 'cd ~/workforce; export TEXT="test"; rm hello.txt example.txt
+      world.txt'
   node-1797412053705-193nl:
     command: echo $TEXT
     pos:
       x: 531.7298071912455
       y: 56.938249088066684
-    status: idle
+    status: ran
     errcode: 0
-    stdout: |2+
-
+    stdout: |
+      test
     stderr: ''
-    executed_command: cd ~/workforce; bash -c 'echo $TEXT'
+    executed_command: bash -c 'cd ~/workforce; export TEXT="test"; echo $TEXT'
 edges:
   8757fc4f-08a5-4aca-92d8-51088e9cca6e:
     source: a8059ffe-420a-458d-8e8e-268c9c1421e8

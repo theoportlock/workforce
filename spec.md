@@ -83,7 +83,7 @@ groups:
     wrappers: [timing]
 ```
 
-The optional `name` sets the workspace ID unless the client supplies an explicit name. Unnamed linked workspaces use path-derived IDs, and unnamed direct runs get temporary IDs. The server rejects IDs already in use. The optional `help` field is plain text and can span multiple lines. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
+The optional `name` sets the linked workspace ID unless the client supplies an explicit name. Unnamed linked workspaces use path-derived IDs. The optional `help` field is plain text and can span multiple lines. Commands and canvas positions live in the same file and can be reviewed as YAML diffs. The format has no schema version field.
 
 ### 3.2 Nodes
 
@@ -111,7 +111,7 @@ On first enrollment, the worker records the request environment, working directo
 
 **Linked workspaces.** The graph worker atomically rewrites the linked workfile after graph mutations and execution-state changes. It writes a temporary file, then renames it over the destination. A linked workspace treats in-memory state as authoritative. External file edits can be overwritten by the next server write. The workfile stores the latest node outputs with no size limit. Workforce has no undo, versioning, or stored run history.
 
-**Direct execution.** `./workfile.wf` and `workforce <workfile-path>` load the workflow definition into a temporary detached workspace with fresh execution state. They leave the source workfile untouched. Use `workforce open <workfile>` to edit the linked workflow in the browser and run it there.
+**Direct execution.** `./workfile.wf` and `workforce <workfile-path>` load the workflow definition into a temporary detached workspace with fresh execution state. They leave the source workfile untouched. The server uses `--name` when supplied or derives the ID from the canonical `--output` path. It rejects an explicit or output-derived ID already in use. Otherwise, it assigns a short ID such as `detached-8f2a91c4` that is unique among loaded workspaces. Concurrent runs of a named workfile can use their own temporary IDs. Use `workforce open <workfile>` to edit the linked workflow in the browser and run it there.
 
 **Output workfile.** A workspace run or direct invocation can specify `-o <path>`. The CLI converts `-o` to an output-path field in the request alongside the parameter environment, and the server exposes the path to the wrapper chain as `OUTPUT`. The server resolves symlinks when checking that the destination differs from the linked or source workfile, both at admission and before writing. On completion, it atomically writes the graph and the latest status, exit code, stdout, and stderr per node to the destination as YAML, with the Workforce shebang and executable permission. A failed run can still produce this snapshot. The server reports a write failure as an unsuccessful result for the caller. Without `-o`, the detached workspace holds its state in memory until cleanup.
 

@@ -603,8 +603,8 @@ def _run_arguments(parser, *, direct=False, environment_names=()):
         parser.add_argument(
             "--name", metavar="ID",
             help=(
-                "set the workspace ID for direct execution. Defaults in order to the ID derived "
-                "from the server's resolved output path, the YAML name, or a temporary ID"
+                "set the workspace ID for direct execution. By default, the server derives the ID "
+                "from the resolved output path when supplied or generates a short temporary ID"
             ),
         )
 
