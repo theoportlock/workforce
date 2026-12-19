@@ -58,6 +58,41 @@ type OpenNodeWorkfilesResult = {
   errors?: string[];
 };
 
+const STATUS_MESSAGE_LIMIT = 160;
+
+function formatRunStatus(result: RunCompletePayload): string {
+  if (result.ok) return 'Execution complete.';
+  if (result.error) return result.error;
+
+  const details = Object.entries(result.failed ?? {})
+    .filter(([, reason]) => reason !== 'skipped after upstream failure')
+    .map(([node, reason]) => `${node}: ${reason}`);
+  if (!details.length) return 'Execution failed.';
+
+  const fullMessage = details.join(', ');
+  if (Array.from(fullMessage).length <= STATUS_MESSAGE_LIMIT) return fullMessage;
+
+  let summary = '';
+  let remaining = details.length;
+  for (const detail of details) {
+    const withDetail = summary ? `${summary}, ${detail}` : detail;
+    const suffix = remaining > 1 ? `, +${remaining - 1} more` : '';
+    if (Array.from(withDetail + suffix).length <= STATUS_MESSAGE_LIMIT) {
+      summary = withDetail;
+      remaining -= 1;
+    }
+  }
+
+  if (summary) return `${summary}, +${remaining} more`;
+  return `Execution failed (${details.length} ${details.length === 1 ? 'node' : 'nodes'}).`;
+}
+
+function truncateStatusMessage(message: string): string {
+  const characters = Array.from(message);
+  if (characters.length <= STATUS_MESSAGE_LIMIT) return message;
+  return characters.slice(0, STATUS_MESSAGE_LIMIT - 1).join('') + '…';
+}
+
 const seededGraph: BackendNodeLinkGraph = {
   nodes: [
     { id: 'n1', label: 'echo setup', x: 80, y: 80, status: 'ran', stdout: 'setup complete' },
@@ -896,8 +931,7 @@ function AppContent() {
       subscription = await connectWorkspaceSocket('runner', (socket) => {
         runSockets.current.add(socket);
         socket.on('run_complete', (result: RunCompletePayload) => {
-          const details = Object.entries(result.failed ?? {}).map(([node, reason]) => `${node}: ${reason}`);
-          setStatusMessage(result.ok ? 'Execution complete.' : result.error ?? details.join(', '));
+          setStatusMessage(formatRunStatus(result));
           runSockets.current.delete(socket);
           socket.disconnect();
           void refreshGraph();
@@ -1116,6 +1150,8 @@ function AppContent() {
       );
     }
 
+    const displayedStatus = truncateStatusMessage(statusMessage);
+
     return (
       <div style={{ width: '100vw', height: '100vh', display: 'grid', gridTemplateRows: '52px 1fr', background: '#0f172a' }}>
       <header
@@ -1125,6 +1161,7 @@ function AppContent() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 8,
           padding: '0 16px'
         }}
       >
@@ -1206,7 +1243,9 @@ function AppContent() {
         {linkStatus === 'broken' && (
           <span role="status" style={{ color: '#f87171', fontSize: 12 }}>Broken workfile link</span>
         )}
-        <span role="status" style={{ fontSize: 12, color: '#94a3b8' }}>{statusMessage || 'Double click to add • Drag • Connect • Right click • Multi-select'}</span>
+        <span role="status" className="workspace-status" title={displayedStatus || undefined}>
+          {displayedStatus || 'Double click to add • Drag • Connect • Right click • Multi-select'}
+        </span>
       </header>
 
       <main

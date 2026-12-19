@@ -24,7 +24,7 @@ nodes:
     pos:
       x: 295.14823813849017
       y: 64.34099830518555
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
     stderr: "\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n"
@@ -33,17 +33,18 @@ nodes:
       echo hello > hello.txt
       )'
   cf7bb102-eb38-442a-bbdf-6a688802514a:
-    command: touch example.txt
+    command: toucfh example.txt
     pos:
       x: 121.36886858213185
       y: 163.90809638212838
-    status: ran
-    errcode: 0
+    status: idle
+    errcode: 127
     stdout: ''
-    stderr: "\nreal\t0m0.009s\nuser\t0m0.000s\nsys\t0m0.007s\n"
+    stderr: "bash: line 2: toucfh: command not found\n\nreal\t0m0.144s\nuser\t0m0.008s\n\
+      sys\t0m0.001s\n"
     executed_command: |-
       cd ~/workforce; bash -c 'time (
-      touch example.txt
+      toucfh example.txt
       )'
   db544d08-ecf3-4c3b-85dd-048a7a211bd8:
     command: |-
@@ -52,7 +53,7 @@ nodes:
     pos:
       x: 461.2062722231194
       y: 145.53437601150458
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
     stderr: "\nreal\t0m0.004s\nuser\t0m0.001s\nsys\t0m0.002s\n"
@@ -66,7 +67,7 @@ nodes:
     pos:
       x: 292.68205359418744
       y: 244.14120049776454
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
     stderr: ''
@@ -76,7 +77,7 @@ nodes:
     pos:
       x: 631.3257558878057
       y: 264.78337392542085
-    status: ran
+    status: idle
     errcode: 0
     stdout: ''
     stderr: ''
@@ -86,7 +87,7 @@ nodes:
     pos:
       x: 531.7298071912455
       y: 56.938249088066684
-    status: ran
+    status: idle
     errcode: 0
     stdout: |2+
 

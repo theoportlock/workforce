@@ -9,6 +9,15 @@ body {
   height: 100vh;
 }
 
+.workspace-status {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
 .react-flow {
   width: 100%;
   height: 100%;
