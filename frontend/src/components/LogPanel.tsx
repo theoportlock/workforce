@@ -32,7 +32,6 @@ export function LogPanel({ node, nodeLog, isLoading = false }: LogPanelProps) {
           padding: 10,
           overflow: 'auto',
           minHeight: 0,
-          height: '100%',
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word'
         }}

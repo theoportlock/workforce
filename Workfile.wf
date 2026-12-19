@@ -27,24 +27,23 @@ nodes:
     status: idle
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\n"
+    stderr: "\nreal\t0m0.001s\nuser\t0m0.001s\nsys\t0m0.000s\n"
     executed_command: |-
       cd ~/workforce; bash -c 'time (
       echo hello > hello.txt
       )'
   cf7bb102-eb38-442a-bbdf-6a688802514a:
-    command: toucfh example.txt
+    command: touch example.txt
     pos:
       x: 121.36886858213185
       y: 163.90809638212838
     status: idle
-    errcode: 127
+    errcode: 0
     stdout: ''
-    stderr: "bash: line 2: toucfh: command not found\n\nreal\t0m0.144s\nuser\t0m0.008s\n\
-      sys\t0m0.001s\n"
+    stderr: "\nreal\t0m0.007s\nuser\t0m0.002s\nsys\t0m0.005s\n"
     executed_command: |-
       cd ~/workforce; bash -c 'time (
-      toucfh example.txt
+      touch example.txt
       )'
   db544d08-ecf3-4c3b-85dd-048a7a211bd8:
     command: |-
@@ -52,11 +51,11 @@ nodes:
         > example.txt
     pos:
       x: 461.2062722231194
-      y: 145.53437601150458
+      y: 146.0862327054372
     status: idle
     errcode: 0
     stdout: ''
-    stderr: "\nreal\t0m0.004s\nuser\t0m0.001s\nsys\t0m0.002s\n"
+    stderr: "\nreal\t0m0.002s\nuser\t0m0.002s\nsys\t0m0.000s\n"
     executed_command: |-
       cd ~/workforce; bash -c 'time (
       cat hello.txt world.txt \
@@ -75,8 +74,8 @@ nodes:
   node-1797369171457-8hjj1:
     command: rm hello.txt example.txt world.txt
     pos:
-      x: 631.3257558878057
-      y: 264.78337392542085
+      x: 632.429469275671
+      y: 266.4389440072187
     status: idle
     errcode: 0
     stdout: ''

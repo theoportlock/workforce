@@ -1,4 +1,4 @@
-import { KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactFlow, {
   addEdge,
   Background,
@@ -471,6 +471,10 @@ function WorkflowNode({ id, data }: NodeProps<WorkflowNodeData>) {
 
 const nodeTypes = { workflowNode: WorkflowNode };
 const edgeTypes = { floating: FloatingEdge };
+const NODE_PANEL_DEFAULT_WIDTH = 320;
+const NODE_PANEL_MIN_WIDTH = 240;
+const NODE_PANEL_DIVIDER_WIDTH = 10;
+const NODE_PANEL_KEYBOARD_STEP = 16;
 
 function AppContent() {
   const workspaceBaseUrl = resolveWorkspaceBaseUrl();
@@ -486,10 +490,14 @@ function AppContent() {
   const [currentPath, setCurrentPath] = useState<string | undefined>();
   const [selectedNodeLog, setSelectedNodeLog] = useState<string>();
   const [isSelectedNodeLogLoading, setIsSelectedNodeLogLoading] = useState(false);
+  const [preferredNodePanelWidth, setPreferredNodePanelWidth] = useState(NODE_PANEL_DEFAULT_WIDTH);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [wrappers, setWrappers] = useState<Record<string, string>>({});
   const [editor, setEditor] = useState<'wrappers' | 'groups' | 'info' | null>(null);
   const [groups, setGroups] = useState<WorkflowGroup[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
+  const workspaceRef = useRef<HTMLElement>(null);
+  const nodePanelDrag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const runSockets = useRef(new Set<SocketLike>());
   const workspaceInfoEvents = useRef(0);
   const { screenToFlowPosition } = useReactFlow();
@@ -513,6 +521,23 @@ function AppContent() {
       100
     )
   );
+
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+
+    const measureWidth = () => setWorkspaceWidth(workspace.clientWidth);
+    const observer = new ResizeObserver(measureWidth);
+    observer.observe(workspace);
+    measureWidth();
+    return () => observer.disconnect();
+  }, [isHomeView]);
+
+  const maxNodePanelWidth = Math.floor(Math.max(0, workspaceWidth - NODE_PANEL_DIVIDER_WIDTH) * 0.75);
+  const minNodePanelWidth = Math.min(NODE_PANEL_MIN_WIDTH, maxNodePanelWidth);
+  const clampNodePanelWidth = (width: number) => Math.min(maxNodePanelWidth, Math.max(minNodePanelWidth, width));
+  const nodePanelWidth = clampNodePanelWidth(preferredNodePanelWidth);
+  const hasSelectedNodes = selectedNodeIds.length > 0;
 
   const refreshGraph = useCallback(async () => {
     try {
@@ -1153,7 +1178,7 @@ function AppContent() {
     const displayedStatus = truncateStatusMessage(statusMessage);
 
     return (
-      <div style={{ width: '100vw', height: '100vh', display: 'grid', gridTemplateRows: '52px 1fr', background: '#0f172a' }}>
+      <div style={{ width: '100vw', height: '100vh', display: 'grid', gridTemplate: '52px 1fr / minmax(0, 1fr)', background: '#0f172a' }}>
       <header
         style={{
           borderBottom: '1px solid #1e293b',
@@ -1162,7 +1187,8 @@ function AppContent() {
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
-          padding: '0 16px'
+          padding: '0 16px',
+          overflowX: 'auto'
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1249,15 +1275,18 @@ function AppContent() {
       </header>
 
       <main
+        ref={workspaceRef}
         style={{
           display: 'grid',
-          gridTemplateColumns: selectedNodeIds.length ? '1fr 320px' : '1fr',
+          gridTemplateColumns: hasSelectedNodes
+            ? `minmax(0, 1fr) ${NODE_PANEL_DIVIDER_WIDTH}px ${nodePanelWidth}px`
+            : 'minmax(0, 1fr)',
           minHeight: 0,
           overflow: 'hidden'
         }}
       >
         <section
-          style={{ borderRight: '1px solid #1e293b', minHeight: 0, overflow: 'hidden' }}
+          style={{ minHeight: 0, overflow: 'hidden' }}
           onMouseDownCapture={(event) => onRightDragMouseDown(event.nativeEvent)}
           onDoubleClick={(event) => {
             const target = event.target as HTMLElement;
@@ -1330,14 +1359,57 @@ function AppContent() {
           </ReactFlow>
         </section>
 
-        {selectedNodeIds.length > 0 && (
-          <aside style={{ color: '#e2e8f0', minHeight: 0, overflow: 'hidden' }}>
-            <RightPanel
-              node={selectedNode}
-              nodeLog={selectedNodeLog}
-              isNodeLogLoading={isSelectedNodeLogLoading}
+        {hasSelectedNodes && (
+          <>
+            <div
+              className="node-panel-divider"
+              role="separator"
+              tabIndex={0}
+              aria-label="Node details width"
+              aria-orientation="vertical"
+              aria-controls="node-details-panel"
+              aria-valuemin={minNodePanelWidth}
+              aria-valuemax={maxNodePanelWidth}
+              aria-valuenow={nodePanelWidth}
+              aria-valuetext={`${nodePanelWidth} pixels`}
+              onPointerDown={(event) => {
+                if (!event.isPrimary || event.button !== 0) return;
+
+                event.preventDefault();
+                event.currentTarget.focus();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                nodePanelDrag.current = { pointerId: event.pointerId, x: event.clientX, width: nodePanelWidth };
+              }}
+              onPointerMove={(event) => {
+                const drag = nodePanelDrag.current;
+                if (drag?.pointerId !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+
+                setPreferredNodePanelWidth(clampNodePanelWidth(drag.width + drag.x - event.clientX));
+              }}
+              onLostPointerCapture={(event) => {
+                if (nodePanelDrag.current?.pointerId === event.pointerId) nodePanelDrag.current = null;
+              }}
+              onKeyDown={(event) => {
+                let width: number;
+                switch (event.key) {
+                  case 'ArrowLeft': width = nodePanelWidth + NODE_PANEL_KEYBOARD_STEP; break;
+                  case 'ArrowRight': width = nodePanelWidth - NODE_PANEL_KEYBOARD_STEP; break;
+                  case 'Home': width = minNodePanelWidth; break;
+                  case 'End': width = maxNodePanelWidth; break;
+                  default: return;
+                }
+                event.preventDefault();
+                setPreferredNodePanelWidth(clampNodePanelWidth(width));
+              }}
             />
-          </aside>
+            <aside id="node-details-panel" style={{ color: '#e2e8f0', minHeight: 0, overflow: 'hidden' }}>
+              <RightPanel
+                node={selectedNode}
+                nodeLog={selectedNodeLog}
+                isNodeLogLoading={isSelectedNodeLogLoading}
+              />
+            </aside>
+          </>
         )}
       </main>
 
