@@ -292,6 +292,7 @@ All commands below accept `--space WORKSPACE`. `[NODE_ID ...]` accepts zero or m
 | `wf edge edit type EDGE_ID (--blocking \| --nonblocking)` | Change an edge’s type. |
 | `wf edge ls` / `wf edge rm EDGE_ID` | List edges or remove an edge. |
 | `wf group add [NODE_ID ...] [--id GROUP_ID]` | Create a group containing the selected nodes and their interconnecting edges. |
+| `wf group edit GROUP_ID --wrappers [WRAPPER_ID ...]` | Replace the group's wrapper assignments in inner-to-outer order. Pass `--wrappers` without IDs to clear the assignments. |
 | `wf group ls` / `wf group rm GROUP_ID` | List groups or remove a group definition. |
 
 ## 10. Web editor interaction reference

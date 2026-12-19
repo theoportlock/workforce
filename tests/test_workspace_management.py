@@ -302,6 +302,50 @@ def test_graph_cli_uses_the_registered_workspace_and_preserves_ids(cli_using_wor
     assert saved.edges["A", "B"] == {"id": edge_id, "edge_type": "non-blocking"}
 
 
+def test_group_edit_cli_replaces_and_clears_wrapper_assignments(cli_using_workflow):
+    graph = cli_using_workflow(
+        {"A": "echo A", "B": "echo B"},
+        wrappers={"shell": "bash -c '{}'"},
+        groups=[
+            {"id": "all", "wrappers": ["shell"]},
+            {"id": "checks#fast", "nodes": ["A"], "wrappers": ["shell"]},
+        ],
+    )
+    space = ["--space", str(graph.path)]
+    assert cli.main(["wrapper", "add", "setup", "env MODE=test {}", *space]) == 0
+    assert cli.main(["group", "edit", "all", "--wrappers", "setup", *space]) == 0
+    assert cli.main(["group", "edit", "checks#fast", "--wrappers", "setup", "shell", "setup", *space]) == 0
+    assert workfile.load(graph.path).graph["groups"] == [
+        {"id": "all", "wrappers": ["setup"]},
+        {"id": "checks#fast", "nodes": ["A"], "wrappers": ["setup", "shell", "setup"]},
+    ]
+
+    assert cli.main(["group", "edit", "all", *space, "--wrappers"]) == 0
+    assert workfile.load(graph.path).graph["groups"] == [
+        {"id": "all", "wrappers": []},
+        {"id": "checks#fast", "nodes": ["A"], "wrappers": ["setup", "shell", "setup"]},
+    ]
+
+
+def test_group_edit_cli_reports_invalid_edits(cli_using_workflow, capsys):
+    graph = cli_using_workflow(
+        {"A": "echo A"},
+        wrappers={"shell": "bash -c '{}'"},
+        groups=[{"id": "all", "wrappers": ["shell"]}],
+    )
+    original = graph.path.read_bytes()
+    space = ["--space", str(graph.path)]
+    assert cli.main(["group", "edit", "all", "--wrappers", "shell", "missing", *space]) == 1
+    assert "Group all references unknown wrapper: missing" in capsys.readouterr().err
+    assert cli.main(["group", "edit", "missing", "--wrappers", "shell", *space]) == 1
+    assert "Group not found" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["group", "edit", "all", *space])
+    assert exit_info.value.code == 2
+    assert "the following arguments are required: --wrappers" in capsys.readouterr().err
+    assert graph.path.read_bytes() == original
+
+
 def test_node_cli_batched_edits_and_all_node_reset(cli_using_workflow, capsys):
     graph = cli_using_workflow({
         "A": {"command": "echo A", "status": "ran", "stdout": "A\n"},

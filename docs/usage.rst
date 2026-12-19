@@ -150,6 +150,17 @@ selection, ``c`` resets every node. CLI operations use the same workspace.
 
 Use **Groups** in the editor to edit group membership and select a group
 for running or stopping. Use **Wrappers** to define reusable shell templates
-and assign them to groups in the **Groups** editor. Every literal ``{}``
-in a template receives the inner command. CLI runs can use ``--wrapper``
-to add an outer template for that run.
+and assign them to groups in the **Groups** editor. You can also define and
+assign wrappers from the CLI. To apply a wrapper to every node in a workfile,
+assign it to the ``all`` group. If the workfile lacks that group, create it
+with ``wf group add --id all --space Workfile.wf`` first.
+
+.. code-block:: bash
+
+   wf wrapper add setup 'env MODE=analysis {}' --space Workfile.wf
+   wf group edit all --wrappers setup --space Workfile.wf
+
+``group edit --wrappers`` replaces the group's entire wrapper list. List IDs
+from inner to outer, or pass ``--wrappers`` without IDs to clear the list.
+Every literal ``{}`` in a template receives the inner command. CLI runs can
+use ``--wrapper`` to add an outer template for that run.

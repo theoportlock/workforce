@@ -374,6 +374,7 @@ def _graph_operation(args):
         "edge_rm": ("/remove-edge", ("edge_id",), "POST"),
         "group_ls": ("/groups", (), "GET"),
         "group_add": ("/groups", ("group_id",), "POST"),
+        "group_edit": ("/groups", ("wrappers",), "PATCH"),
         "group_rm": ("/groups", (), "DELETE"),
     }[operation]
     data = {name: getattr(args, name) for name in fields}
@@ -385,11 +386,13 @@ def _graph_operation(args):
         data["field"] = "reset"
     elif operation == "node_rm" and args.all:
         data["all"] = True
-    elif operation == "group_rm":
+    elif operation in {"group_edit", "group_rm"}:
         path += "/" + quote(args.group_id, safe="")
     elif operation in {"wrapper_edit", "wrapper_rm"}:
         path += "/" + quote(args.wrapper_id, safe="")
-    result = client.workspace_request(method, workspace, path, **({"json": data} if method in {"POST", "PUT"} else {}))
+    result = client.workspace_request(
+        method, workspace, path, **({"json": data} if method in {"POST", "PUT", "PATCH"} else {})
+    )
     if operation == "wrapper_ls":
         print(json.dumps(result["graph"]["wrappers"], ensure_ascii=False, indent=2))
     elif operation == "node_open":
@@ -718,6 +721,15 @@ def _parser(environment_names=()):
     groups = subgroup(commands, "group", "Manage named node selections")
     add_group = graph_command(groups, "add", "group_add", "Create a group", multiple=True)
     add_group.add_argument("--id", dest="group_id")
+    edit_group = _workspace_arguments(
+        command(groups, "edit", _graph_operation, "Update a group's wrapper assignments", operation="group_edit"),
+        positional=False,
+    )
+    edit_group.add_argument("group_id", metavar="GROUP_ID")
+    edit_group.add_argument(
+        "--wrappers", nargs="*", required=True, metavar="WRAPPER_ID",
+        help="replace the wrapper list in inner-to-outer order. Pass no IDs to clear it.",
+    )
     graph_command(groups, "ls", "group_ls", "List groups")
     graph_command(groups, "rm", "group_rm", "Remove a group", "group_id")
     return parser
