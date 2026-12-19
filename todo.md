@@ -39,50 +39,7 @@ Node groups (name the combinations of nodes for easy running)
 Add runlog (live) and possibly
 view groups
 command interface with colon
-run from and to
-increase handle size
 
 # CLI
 Consider using typer/click vs argparse
-make it such that workforce filenasdf does not create a new file called filenasdf, instead errors. New files should be specified explicitly like workforce new/create
-
-# Filetype
-Possible change to YAML
-
-#!/usr/bin/env workforce
-name: 'daily_profile'
-wrapper: 'bash -c "{}"'
-
-nodes:
-  search:
-    command: find . -maxdepth 1 -type f -print
-    pos: [0, 0]
-  analyse:
-    command: python run.py
-    pos: [200, 0]
-  report:
-    command: |
-      python write_report.py
-    pos: [400, 0]
-    stdout: 'ran successfully'
-    stderr: 'none'
-    status: 'ran'
-    errcode: 0
-
-edges:
-  ws035256:
-    edge: [search, analyse]
-    type: non-blocking
-    status: ran
-  ws035870:
-    edge: [analyse, report]
-    type: non-blocking
-    status: ready
-    
-groups:
-  core: [search, analyse]
-  extended: [search, analyse, report]
-
---------------------
-Want to make it also so that the run command (everything after the .wf file) is interepreted as a variable in the wrapper environmental variable.
 interactive shell?
